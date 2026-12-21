@@ -2,6 +2,7 @@
 // Login IDs are mapped to synthetic Firebase Auth e-mails; Super Admin uses Gmail.
 
 import { auth } from './firebase.js';
+import { USE_EMULATORS } from './config.js';
 import {
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -13,7 +14,7 @@ import {
   updatePassword,
   linkWithCredential,
 } from '/vendor/firebase/firebase-auth.js';
-import { callFunction, errorMessage } from './api.js';
+import { callFunction } from './api.js';
 import { t } from './i18n.js';
 
 export const ADMIN_EMAIL_DOMAIN = 'admin.lumina2k26.app';
@@ -45,41 +46,147 @@ const CREDENTIAL_ERRORS = [
   'auth/invalid-login-credentials',
 ];
 
+// Auth configuration / transport failures. These must never be presented as
+// an incorrect Admin ID or password.
+const AUTH_UNAVAILABLE_ERRORS = new Set([
+  'auth/network-request-failed',
+  'auth/timeout',
+  'auth/internal-error',
+  'auth/emulator-config-failed',
+  'auth/app-not-authorized',
+  'auth/invalid-api-key',
+  'auth/api-key-not-valid.-please-pass-a-valid-api-key.',
+  'auth/configuration-not-found',
+  'auth/operation-not-allowed',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/web-storage-unsupported',
+  'auth/missing-app-credential',
+  'auth/invalid-app-credential',
+  'auth/app-deleted',
+  'auth/unauthorized-domain',
+]);
+
 // Session verification failures that are caused by a temporary connectivity or
 // server problem. Those must not destroy a valid persisted login: the user can
 // simply refresh/retry once the backend is available again.
-const TRANSIENT_SESSION_ERRORS = new Set(['NETWORK', 'INTERNAL']);
+const TRANSIENT_SESSION_KEYS = new Set([
+  'NETWORK',
+  'FUNCTIONS_UNAVAILABLE',
+  'INTERNAL',
+  'TOO_MANY_REQUESTS',
+]);
+
+function isOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 function authErrorKey(err, context) {
   const code = err && err.code;
-  if (CREDENTIAL_ERRORS.includes(code)) return 'auth.invalidCredentials';
-  if (code === 'auth/user-disabled') return 'auth.userDisabled';
-  if (code === 'auth/too-many-requests') return 'auth.tooManyAttempts';
-  // Configuration and transport failures must not be presented as a bad
-  // password. This is particularly important locally: a stale or separately
-  // started Auth emulator can otherwise look exactly like a credential error.
-  if ([
-    'auth/network-request-failed',
-    'auth/timeout',
-    'auth/internal-error',
-    'auth/emulator-config-failed',
-    'auth/app-not-authorized',
-    'auth/invalid-api-key',
-  ].includes(code)) return 'auth.networkError';
-  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return 'auth.popupClosed';
-  if (code === 'auth/popup-blocked') return 'auth.popupBlocked';
-  if (code === 'auth/operation-not-allowed' || code === 'auth/account-exists-with-different-credential' || code === 'auth/unauthorized-domain') {
+  if (context === 'google') {
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return 'auth.popupClosed';
+    if (code === 'auth/popup-blocked') return 'auth.popupBlocked';
+    if (code === 'auth/too-many-requests') return 'auth.tooManyAttempts';
+    if (code === 'auth/user-disabled') return 'auth.userDisabled';
+    if (CREDENTIAL_ERRORS.includes(code)) return 'auth.invalidCredentials';
+    if (AUTH_UNAVAILABLE_ERRORS.has(code) || isOffline()) {
+      return isOffline() ? 'auth.networkError' : 'auth.authUnavailable';
+    }
     return 'auth.googleFailed';
   }
-  return context === 'google' ? 'auth.googleFailed' : 'auth.invalidCredentials';
+  if (code === 'auth/user-disabled') return 'auth.userDisabled';
+  if (code === 'auth/too-many-requests') return 'auth.tooManyAttempts';
+  // In local emulator mode, a missing Auth user almost always means the emulator
+  // was started without importing .emulator-data (or the demo account was not
+  // bootstrapped). Give an actionable hint instead of a generic wrong-password
+  // message. Never use this branch outside emulator mode.
+  if (USE_EMULATORS && code === 'auth/user-not-found') {
+    return 'auth.emulatorAccountMissing';
+  }
+  if (CREDENTIAL_ERRORS.includes(code)) return 'auth.invalidCredentials';
+  if (AUTH_UNAVAILABLE_ERRORS.has(code)) {
+    return isOffline() ? 'auth.networkError' : 'auth.authUnavailable';
+  }
+  if (isOffline()) return 'auth.networkError';
+  // Unknown Auth failures are service/configuration failures, never a
+  // wrong-password verdict.
+  return 'auth.authUnavailable';
 }
 
 function authFailure(key, cause) {
   const e = new Error(key);
+  e.luminaMessageKey = key;
   e.luminaMessage = t(key);
-  e.luminaAuthKey = key;
   if (cause && cause.code) e.code = cause.code;
+  if (cause && cause.luminaKey) e.luminaKey = cause.luminaKey;
   return e;
+}
+
+async function safeSignOut() {
+  try {
+    await signOut(auth);
+  } catch (_) {
+    /* ignore */
+  }
+}
+
+function isTransientSessionError(err) {
+  if (!err) return false;
+  if (err.luminaKey && TRANSIENT_SESSION_KEYS.has(err.luminaKey)) return true;
+  const code = err.code || '';
+  if (
+    code === 'functions/unavailable' ||
+    code === 'functions/deadline-exceeded' ||
+    code === 'functions/internal' ||
+    code === 'auth/network-request-failed' ||
+    code === 'auth/timeout'
+  ) {
+    return true;
+  }
+  if (isOffline()) return true;
+  return /network|offline|failed to fetch|load failed|fetch failed|fetcherror|timeout/i.test(String(err.message || ''));
+}
+
+// Maps a Cloud Functions / session callable failure to a distinct, user-safe
+// localized message key. Never exposes backend error text or stack traces.
+function sessionFailureKey(err) {
+  const key = err && err.luminaKey;
+  const raw = err && err.code;
+  const message = String((err && err.message) || '');
+  if (key === 'PROFILE_MISSING') return 'errors.PROFILE_MISSING';
+  if (key === 'ACCOUNT_DISABLED') return 'errors.ACCOUNT_DISABLED';
+  if (key === 'AUTH_ACCOUNT_MISSING') return 'errors.AUTH_ACCOUNT_MISSING';
+  if (key === 'PERMISSION_DENIED' || key === 'FORBIDDEN') return 'auth.wrongPortal';
+  if (key === 'TOO_MANY_REQUESTS' || raw === 'functions/resource-exhausted') return 'auth.tooManyAttempts';
+  // Only a browser that actually reports being offline is a network error.
+  // While the browser is online, a failed callable request means the Functions
+  // backend could not be reached (emulator/service unavailable).
+  if (isOffline()) return 'auth.networkError';
+  if (
+    key === 'FUNCTIONS_UNAVAILABLE' ||
+    key === 'NETWORK' ||
+    raw === 'functions/unavailable' ||
+    raw === 'functions/deadline-exceeded' ||
+    raw === 'functions/internal' ||
+    /failed to fetch|load failed|fetch failed|networkerror|network request|timeout/i.test(message)
+  ) {
+    return 'auth.functionsUnavailable';
+  }
+  if (
+    key === 'UNAUTHENTICATED' ||
+    key === 'AUTH_REQUIRED' ||
+    key === 'INTERNAL' ||
+    key === 'VALIDATION' ||
+    raw === 'functions/unknown' ||
+    raw === 'functions/unimplemented'
+  ) {
+    return 'auth.sessionValidationFailed';
+  }
+  return 'auth.sessionValidationFailed';
+}
+
+function portalAllows(session, portal) {
+  const isAdminRole = session && (session.role === 'super' || session.role === 'admin');
+  return portal === 'admin' ? !!isAdminRole : !!session && session.role === 'judge';
 }
 
 /** Fire-and-forget audit event (never blocks sign-in). */
@@ -93,6 +200,11 @@ export function recordAuthEvent(payload) {
 export async function signInAdmin(loginId, password) {
   const id = normalizeLoginId(loginId);
   if (!id || !password) throw authFailure('auth.missingFields');
+  if (id.includes('@')) {
+    if (!isValidEmail(id)) throw authFailure('errors.INVALID_EMAIL');
+  } else if (!isValidLoginId(id)) {
+    throw authFailure('errors.INVALID_LOGIN_ID');
+  }
   try {
     const cred = await signInWithEmailAndPassword(auth, adminEmailFor(id), password);
     return cred.user;
@@ -131,19 +243,13 @@ export async function completeSignIn(portal) {
   try {
     session = await fetchSession();
   } catch (err) {
-    try {
-      await signOut(auth);
-    } catch (_) {}
-    const e = new Error('session');
-    e.luminaMessage = errorMessage(err);
-    throw e;
+    // A new sign-in attempt cannot be trusted until the server confirms the
+    // role, so clear the Firebase Auth session on every verification failure.
+    await safeSignOut();
+    throw authFailure(sessionFailureKey(err), err);
   }
-  const isAdminRole = session.role === 'super' || session.role === 'admin';
-  const allowed = portal === 'admin' ? isAdminRole : session.role === 'judge';
-  if (!allowed) {
-    try {
-      await signOut(auth);
-    } catch (_) {}
+  if (!portalAllows(session, portal)) {
+    await safeSignOut();
     throw authFailure('auth.wrongPortal');
   }
   recordAuthEvent({ type: 'LOGIN' });
@@ -152,8 +258,10 @@ export async function completeSignIn(portal) {
 
 /**
  * Restores an existing Firebase Auth session on page load. Does not record a
- * new LOGIN event. Returns null when the user is not signed in or fails the
- * portal role check (the local session is signed out in that case).
+ * new LOGIN event. Returns null when the user is not signed in. A valid session
+ * for the wrong portal is signed out and reported as unauthorized. Transient
+ * verification failures keep the persisted Firebase session intact so the user
+ * can retry without losing their login.
  */
 export async function restoreSession(portal) {
   // Firebase restores persisted sessions asynchronously; wait for Auth to
@@ -172,33 +280,25 @@ export async function restoreSession(portal) {
     // Only clear the persisted login when the server actually rejected it
     // (e.g. ACCOUNT_DISABLED / AUTH_REQUIRED). A network outage or transient
     // server error during startup must keep the browser session intact.
-    if (!(err && TRANSIENT_SESSION_ERRORS.has(err.luminaKey))) {
-      try {
-        await signOut(auth);
-      } catch (_) {}
-    }
-    const e = new Error('session');
-    e.luminaMessage = errorMessage(err);
-    throw e;
+    if (!isTransientSessionError(err)) await safeSignOut();
+    throw authFailure(sessionFailureKey(err), err);
   }
-  const isAdminRole = session.role === 'super' || session.role === 'admin';
-  const allowed = portal === 'admin' ? isAdminRole : session.role === 'judge';
-  if (!allowed) {
-    try {
-      await signOut(auth);
-    } catch (_) {}
-    return null;
+  if (!portalAllows(session, portal)) {
+    await safeSignOut();
+    throw authFailure('auth.wrongPortal');
   }
   return session;
 }
 
 export async function signOutNow() {
-  try {
-    await recordAuthEvent({ type: 'LOGOUT' });
-  } catch (_) {}
-  try {
-    await signOut(auth);
-  } catch (_) {}
+  // Try to record the audit event while the Auth token is still available,
+  // but never let a slow/unavailable backend block clearing the local session.
+  const audit = recordAuthEvent({ type: 'LOGOUT' }).catch(() => {});
+  await Promise.race([
+    audit,
+    new Promise((resolve) => setTimeout(resolve, 1000)),
+  ]);
+  await safeSignOut();
 }
 
 // ---------------------------------------------------------------------------

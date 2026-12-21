@@ -19,10 +19,18 @@ const args = [
 
 if (fs.existsSync(metadataFile)) {
   args.push('--import', dataDir);
+  const accountsFile = path.join(dataDir, 'auth_export', 'accounts.json');
+  if (!fs.existsSync(accountsFile)) {
+    console.warn('[emulators] Warning: saved snapshot exists but auth_export/accounts.json is missing. Admin login may fail until the Super Admin is bootstrapped.');
+  } else {
+    console.log('[emulators] Importing saved emulator data from .emulator-data (Auth/Firestore/Storage).');
+  }
 } else {
   console.log('[emulators] No saved emulator data found yet; starting with an empty database.');
+  console.log('[emulators] If login fails, run the server-only Super Admin bootstrap once (see README).');
 }
 args.push('--export-on-exit', dataDir);
+console.log('[emulators] Project: demo-lumina-2k26 (use this same project for login/bootstrap).');
 
 // Prefer the globally installed Firebase CLI when present (matches the
 // emulator versions already cached locally), otherwise use the local copy.
