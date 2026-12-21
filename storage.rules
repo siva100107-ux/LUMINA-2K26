@@ -1,0 +1,12 @@
+rules_version = '2';
+
+// LUMINA 2K26 storage rules.
+// Backups are written and read exclusively by trusted Cloud Functions using the
+// Admin SDK, which bypasses these rules. Browsers never access the bucket directly.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

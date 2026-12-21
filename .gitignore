@@ -1,0 +1,26 @@
+# Dependencies
+node_modules/
+
+# Local Firebase Emulator state (may contain local test credentials; never commit)
+.emulator-data/
+
+# Logs
+*.log
+firebase-debug.log
+firestore-debug.log
+emulator.log
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+service-account*.json
+*-service-account*.json
+# Firebase local configuration
+.firebase/
+.firebase-config/
+# Build and temporary files
+dist/
+build/
+coverage/

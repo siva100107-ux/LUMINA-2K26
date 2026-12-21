@@ -1,0 +1,20 @@
+{
+  "name": "lumina-2k26-functions",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Trusted server-side operations for LUMINA 2K26.",
+  "main": "index.js",
+  "engines": {
+    "node": "22"
+  },
+  "scripts": {
+    "serve": "firebase emulators:start --only functions",
+    "deploy": "firebase deploy --only functions",
+    "test": "node --test test/*.test.mjs",
+    "bootstrap:super": "node scripts/bootstrap-super-admin.js"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.5.0",
+    "firebase-functions": "^6.6.0"
+  }
+}

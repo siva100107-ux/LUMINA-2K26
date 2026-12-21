@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en" data-theme="dark" data-accent="gold">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="theme-color" content="#07070d" />
+  <title>LUMINA 2K26 — Live Competition Platform</title>
+  <meta name="description" content="LUMINA 2K26 — Live competition management and scoring platform. Follow the leaderboard, final results and the awards ceremony in real time." />
+
+  <!-- Social share -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="LUMINA 2K26" />
+  <meta property="og:title" content="LUMINA 2K26 — Live Competition Platform" />
+  <meta property="og:description" content="Live leaderboard, final results and awards ceremony for LUMINA 2K26." />
+  <meta name="twitter:card" content="summary" />
+
+  <!-- Favicon (inline, no extra file needed) -->
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2307070d'/%3E%3Cpath d='M32 10l5.5 16.5L54 32l-16.5 5.5L32 54l-5.5-16.5L10 32l16.5-5.5z' fill='%23f5c451'/%3E%3C/svg%3E" />
+
+  <!-- Apply saved theme/accent/lang BEFORE first paint (no dark/light flash).
+       If theme.js / i18n.js use different localStorage keys, change them here. -->
+  <script src="/js/boot.js"></script>
+
+  <!-- Performance: start fetching the critical files early -->
+  <link rel="preload" href="/css/tokens.css" as="style" />
+  <link rel="preload" href="/css/app.css" as="style" />
+  <link rel="modulepreload" href="/js/router.js" />
+  <link rel="stylesheet" href="/css/tokens.css" />
+  <link rel="stylesheet" href="/css/app.css" />
+
+  <!-- Tiny utilities so this page works even if app.css lacks them -->
+  <style>
+    .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+    .skip-link{position:absolute;left:12px;top:-60px;z-index:1000;padding:10px 16px;border-radius:10px;background:#fff;color:#000;font-weight:600;text-decoration:none;transition:top .15s}
+    .skip-link:focus{top:12px}
+    .noscript-msg{margin:0;padding:12px 16px;text-align:center;background:#7a1f1f;color:#fff;font:500 14px/1.4 system-ui,sans-serif}
+    html{scroll-behavior:smooth}
+    @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}*,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}}
+  </style>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <noscript><p class="noscript-msg">LUMINA 2K26 needs JavaScript to show live scores. Please enable it and reload.</p></noscript>
+
+  <div class="landing">
+    <header class="landing-nav">
+      <a class="brand" href="/" aria-label="LUMINA 2K26 home">
+        <span class="brand-logo" data-icon="spark" aria-hidden="true"></span>
+        <span class="brand-text">
+          <span class="brand-name">LUMINA 2K26</span>
+          <span class="brand-sub" data-i18n="landing.badge"></span>
+        </span>
+      </a>
+
+      <nav class="nav-actions" aria-label="Primary">
+        <button id="langBtn" class="lang-btn" type="button" aria-label="Switch language">
+          <span data-icon="globe" aria-hidden="true"></span><span id="langLabel">தமிழ்</span>
+        </button>
+        <button id="themeBtn" class="icon-btn" type="button" aria-label="Toggle theme"></button>
+        <a class="btn btn-ghost btn-sm" href="/judge" data-i18n="landing.judgePortal"></a>
+        <a class="btn btn-primary btn-sm" href="/admin" data-i18n="landing.adminPortal"></a>
+      </nav>
+    </header>
+
+    <main class="landing-wrap" id="main" tabindex="-1">
+      <section class="landing-hero" aria-labelledby="heroTitle">
+        <div class="hero-copy fade-in">
+          <span class="badge badge-accent">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span data-i18n="landing.liveNow"></span> · <span data-i18n="landing.badge"></span>
+          </span>
+
+          <h1 class="hero-title" id="heroTitle">
+            <span data-i18n="landing.heroTitleA"></span>
+            <span class="gradient-text" data-i18n="landing.heroTitleB"></span>
+          </h1>
+          <p class="hero-sub" data-i18n="landing.heroSub"></p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary btn-lg" href="/live">
+              <span data-icon="chart" aria-hidden="true"></span><span data-i18n="landing.liveBoard"></span>
+            </a>
+            <a class="btn btn-secondary btn-lg" href="/live#results">
+              <span data-icon="trophy" aria-hidden="true"></span><span data-i18n="landing.finalResults"></span>
+            </a>
+            <a class="btn btn-ghost btn-lg" href="/ceremony">
+              <span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="landing.ceremony"></span>
+            </a>
+          </div>
+
+          <div class="landing-stats" id="landingStats" role="group" aria-live="polite">
+            <div class="stat-tile"><strong id="statTeams">—</strong><span data-i18n="landing.statTeams"></span></div>
+            <div class="stat-tile"><strong id="statEvents">—</strong><span data-i18n="landing.statEvents"></span></div>
+            <div class="stat-tile"><strong id="statStatus" style="font-size:1.05rem;line-height:1.9">—</strong><span data-i18n="landing.statStatus"></span></div>
+          </div>
+
+          <div class="hero-live-strip">
+            <span class="pill-note" id="finalStatusPill" aria-live="polite">
+              <span class="live-dot" aria-hidden="true"></span><span data-i18n="landing.statStatus"></span>
+            </span>
+            <a href="/live" class="pill-note" style="text-decoration:none">
+              <span data-icon="globe" aria-hidden="true"></span><span data-i18n="landing.publicReadOnly"></span>
+            </a>
+          </div>
+        </div>
+
+        <!-- Decorative preview. Screen readers use the Live board link instead. -->
+        <div class="hero-visual" aria-hidden="true">
+          <div class="hero-orb a"></div>
+          <div class="hero-orb b"></div>
+          <div class="pulse-card">
+            <span class="badge badge-accent pulse-badge">
+              <span class="live-dot"></span><span data-i18n="landing.liveNow"></span>
+            </span>
+            <div class="pulse-head">
+              <div>
+                <span class="eyebrow" data-i18n="overview.leaderboard"></span>
+                <div class="section-title" id="pulseTitle">LUMINA 2K26</div>
+              </div>
+              <span class="icon-chip" data-icon="trophy"></span>
+            </div>
+            <div class="pulse-rows" id="pulseRows"></div>
+            <div class="pulse-note">
+              <span data-i18n="pub.tieNote"></span>
+              <span class="live-dot"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="features" aria-labelledby="featuresTitle">
+        <h2 class="sr-only" id="featuresTitle">Platform highlights</h2>
+        <article class="feature-card">
+          <div class="feature-icon" data-icon="chart" aria-hidden="true"></div>
+          <h3 data-i18n="landing.featureLiveTitle"></h3>
+          <p data-i18n="landing.featureLiveDesc"></p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon" data-icon="shield" aria-hidden="true"></div>
+          <h3 data-i18n="landing.featureSecureTitle"></h3>
+          <p data-i18n="landing.featureSecureDesc"></p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon" data-icon="sparkles" aria-hidden="true"></div>
+          <h3 data-i18n="landing.featureCeremonyTitle"></h3>
+          <p data-i18n="landing.featureCeremonyDesc"></p>
+        </article>
+        <article class="feature-card">
+          <div class="feature-icon" data-icon="globe" aria-hidden="true"></div>
+          <h3 data-i18n="landing.featureBilingualTitle"></h3>
+          <p data-i18n="landing.featureBilingualDesc"></p>
+        </article>
+      </section>
+
+      <section class="cta-band" aria-labelledby="ctaTitle">
+        <div>
+          <span class="eyebrow" data-i18n="landing.liveNow"></span>
+          <h2 id="ctaTitle" data-i18n="landing.heroTitleB"></h2>
+          <p data-i18n="landing.liveNote"></p>
+        </div>
+        <div class="row wrap gap-12">
+          <a class="btn btn-primary btn-lg" href="/live">
+            <span data-icon="chart" aria-hidden="true"></span><span data-i18n="landing.liveBoard"></span>
+          </a>
+          <a class="btn btn-secondary btn-lg" href="/ceremony">
+            <span data-icon="sparkles" aria-hidden="true"></span><span data-i18n="landing.ceremony"></span>
+          </a>
+        </div>
+      </section>
+    </main>
+
+    <footer class="landing-footer">
+      <span data-i18n="landing.footerNote"></span>
+      <nav class="foot-links" aria-label="Footer">
+        <a href="/live" data-i18n="pub.navLive"></a>
+        <a href="/live#results" data-i18n="pub.navResults"></a>
+        <a href="/ceremony" data-i18n="pub.navCeremony"></a>
+        <a href="/judge" data-i18n="landing.judgePortal"></a>
+        <a href="/admin" data-i18n="landing.adminPortal"></a>
+        <a href="/setup" id="setupLink" data-i18n="landing.adminSetup" hidden></a>
+      </nav>
+    </footer>
+  </div>
+
+  <script type="module" src="/js/router.js"></script>
+</body>
+</html>

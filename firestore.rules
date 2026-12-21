@@ -1,0 +1,171 @@
+rules_version = '2';
+
+// ============================================================================
+// LUMINA 2K26 — Firestore Security Rules (defense in depth)
+// ----------------------------------------------------------------------------
+// Architecture: ALL writes are executed by trusted Cloud Functions through the
+// Admin SDK. The browser never writes to Firestore, so every `allow write` in
+// this file is `false`. These rules additionally restrict what each signed-in
+// role may READ, so a compromised frontend cannot read private collections.
+// Public visitors only ever read the `public*` mirror collections.
+// ============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Identity helpers -------------------------------------------------
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function adminRecord() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function judgeRecord() {
+      return get(/databases/$(database)/documents/judges/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && adminRecord().data.active == true;
+    }
+
+    function isSuper() {
+      return isAdmin() && adminRecord().data.role == 'super';
+    }
+
+    function isJudge() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/judges/$(request.auth.uid))
+        && judgeRecord().data.active == true
+        && request.auth.token.judgeAccessVersion == judgeRecord().data.accessVersion;
+    }
+
+    // Normal Admin permissions are stored on the admin document and are
+    // individually toggled by the Super Admin.
+    function hasPerm(perm) {
+      return isSuper() || (isAdmin() && adminRecord().data.permissions[perm] == true);
+    }
+
+    function eventDoc(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId));
+    }
+
+    // A Judge may read scores of events assigned to them, and the scores of any
+    // COMPLETED event (so they can review final event standings).
+    function judgeCanReadEventScores(eventId) {
+      return isJudge() && (
+        eventDoc(eventId).data.judgeId == request.auth.uid ||
+        eventDoc(eventId).data.completed == true
+      );
+    }
+
+    // ---- Public read models (anonymous access, read-only) ----------------
+    match /publicTeams/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicEvents/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicScores/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicJudges/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicSettings/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicFinalResults/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+    match /publicMeta/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // ---- Private account data --------------------------------------------
+    match /admins/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow write: if false;
+    }
+
+    match /judges/{uid} {
+      allow read: if isAdmin() || (signedIn() && request.auth.uid == uid);
+      allow write: if false;
+    }
+
+    // ---- Competition data -------------------------------------------------
+    match /teams/{teamId} {
+      allow read: if isAdmin() || isJudge();
+      allow write: if false;
+    }
+
+    match /events/{eventId} {
+      allow read: if isAdmin() || isJudge();
+      allow write: if false;
+    }
+
+    match /scores/{scoreId} {
+      allow read: if isAdmin() || judgeCanReadEventScores(resource.data.eventId);
+      allow write: if false;
+    }
+
+    // ---- History, logs and operational records ----------------------------
+    match /scoreHistory/{historyId} {
+      allow read: if hasPerm('scores');
+      allow write: if false;
+    }
+
+    match /activityLogs/{logId} {
+      allow read: if isSuper();
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /recycleBin/{recordId} {
+      allow read: if isSuper();
+      allow write: if false;
+    }
+
+    match /settings/{settingId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /finalResults/{docId} {
+      allow read: if hasPerm('finalResults') || isJudge();
+      allow write: if false;
+    }
+    match /finalResults/{docId}/{subDoc=**} {
+      allow read: if hasPerm('finalResults') || isJudge();
+      allow write: if false;
+    }
+
+    match /backups/{backupId} {
+      allow read: if hasPerm('backups');
+      allow write: if false;
+    }
+
+    // Internal bootstrap state. Never readable from a client.
+    match /system/{docId} {
+      allow read, write: if false;
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
