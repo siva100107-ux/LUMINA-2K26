@@ -19,7 +19,7 @@ import * as settings from './views/settings.js';
 import * as profile from './views/profile.js';
 
 const views = { overview, teams, events, judges, admins, assignments, scores, leaderboard, 'final-results': finalResults, reports, operations, settings, profile };
-let current = 'overview'; let stop = null;
+let current = 'overview'; let stop = null; let judgingBusy = false;
 const nav = [
   ['overview', 'Overview', 'dashboard', () => true], ['teams', 'Teams', 'users', () => can('teams')], ['events', 'Events', 'flag', () => can('events')],
   ['judges', 'Judges', 'gavel', () => can('judges')], ['admins', 'Normal Admins', 'shield', () => isSuper()], ['assignments', 'Assignments', 'userCheck', () => can('events') || can('judges')],
@@ -287,6 +287,34 @@ async function act(action, id, target) {
   if (action === 'assign-judge') { const select = document.querySelector(`[data-assignment="${CSS.escape(id)}"]`); if (!select) return; await callFunction('assignJudge',{eventId:id,judgeId:select.value || null}); toast(t('assign.saved'),'success'); return; }
   if (action === 'edit-score') { const s=getScoreById(id); if(!s)return; return formModal('Edit score', `${input('marks','Marks',s.marks,'number','required min="0" max="50" step="0.01"')}<label class="span-2">Reason<textarea class="textarea" name="reason"></textarea></label>`, async f => { const result=await callFunction('editScore',{scoreId:id,marks:Number(f.get('marks')),reason:f.get('reason'),expectedVersion:s.version||1}); if(result.conflict){ if(await confirmDialog({title:'Score changed elsewhere',message:`Latest score is ${result.latest.marks}. Overwrite it?`,tone:'warn'})) await callFunction('editScore',{scoreId:id,marks:Number(f.get('marks')),reason:f.get('reason'),expectedVersion:result.latest.version,confirmOverwrite:true}); else throw new Error('Conflict cancelled'); } }); }
   if (action === 'toggle-leaderboard') { await callFunction('setLeaderboardVisibility',{visible:store.settings.leaderboardVisible === false}); toast('Leaderboard visibility updated.','success'); return; }
+  if (action === 'open-judging' || action === 'close-judging') {
+    if (judgingBusy) return;
+    const opening = action === 'open-judging';
+    const confirmed = await confirmDialog({
+      title: t(opening ? 'judging.openConfirmTitle' : 'judging.closeConfirmTitle'),
+      message: t(opening ? 'judging.openConfirmMessage' : 'judging.closeConfirmMessage'),
+      confirmText: t(opening ? 'judging.openConfirmAction' : 'judging.closeConfirmAction'),
+      tone: opening ? 'success' : 'danger',
+      iconName: opening ? 'unlock' : 'lock',
+    });
+    if (!confirmed || judgingBusy) return;
+    judgingBusy = true;
+    const btn = document.querySelector(`[data-action="${action}"]`);
+    if (btn) setBusy(btn, true, t(opening ? 'judging.opening' : 'judging.closing'));
+    try {
+      const result = await callFunction('updateSettings', { judgingOpen: opening });
+      const nextOpen = result && result.settings ? result.settings.judgingOpen === true : opening;
+      store.settings = { ...store.settings, judgingOpen: nextOpen };
+      render();
+      toast(t(nextOpen ? 'judging.openedSuccess' : 'judging.closedSuccess'), 'success');
+    } catch (err) {
+      toast(`${t(opening ? 'judging.openError' : 'judging.closeError')} ${errorMessage(err)}`, 'error');
+    } finally {
+      judgingBusy = false;
+      if (btn && document.body.contains(btn)) setBusy(btn, false);
+    }
+    return;
+  }
   if (action === 'release-results') { if(await confirmDialog({title:'Release final results',message:'This creates a new official results version.',tone:'warn'})){ await callFunction('releaseFinalResults'); toast('Final results released.','success');} return; }
   if (action === 'toggle-lock') { await callFunction('setFinalResultsLock',{locked:!store.finalResults?.locked}); toast(store.finalResults?.locked?'Results unlocked.':'Results locked.','success'); return; }
   if (action === 'export-excel' || action === 'export-pdf') { const model=buildCompleteReport({teams:store.teams,events:store.events,scores:store.scores,finalResults:store.finalResults,competitionName:store.settings.competitionName}); await (action === 'export-excel'?exportReportExcel(model):exportReportPdf(model)); return; }

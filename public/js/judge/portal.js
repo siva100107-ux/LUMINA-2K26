@@ -1,15 +1,21 @@
-// LUMINA 2K26 — passwordless Judge Portal.
+// LUMINA 2K26 — Judge Portal.
 //
 // Access model:
-//  * Public event information is read-only for everyone.
-//  * An Admin generates a personal access link:
+//  * Project details and the active Judge list are public, read-only data.
+//  * Current flow (`requireJudgeAccessCode = false` in functions/src/constants.js):
+//    the visitor selects their active Judge profile in the dropdown. Cloud
+//    Function `judgeSignIn` validates active status and the Admin "Judging Open"
+//    setting, then returns a custom Firebase Auth token for the Judge UID.
+//    Only events assigned to that Judge are shown and editable.
+//  * Legacy access-code flow (kept behind the same single server flag): an
+//    Admin generates a personal access link
 //      /judge?judge=<internalJudgeUid>&code=<6-digit-code>
-//    Legacy links carrying a stored judgeId remain supported by the server.
-//    Opening that link verifies the code server-side (Cloud Function
-//    `verifyJudgeAccess`), exchanges the returned short-lived custom token for
-//    a Firebase Auth session, and immediately removes the code from the URL.
+//    Opening that link verifies the code server-side (`verifyJudgeAccess`),
+//    exchanges the returned custom token for a Firebase Auth session, and
+//    removes the code from the URL.
 //  * Every scoring operation is verified server-side again (active Judge,
-//    current access version, event assignment, mark range, no duplicate edits).
+//    current access version, Judging Open, event assignment, mark range, no
+//    duplicate edits). "Switch judge" signs the current Judge out.
 //  * There is no Judge login form and no redirect to the Admin portal.
 
 import { auth, db } from '../firebase.js';
@@ -473,7 +479,7 @@ function stageForTeam(event, team, index, totalTeams) {
   const sliderKey = `slider-${event.id}-${team.id}`;
   const parsed = Number(draft);
   const sliderValue = draft !== '' && Number.isFinite(parsed) ? Math.min(50, Math.max(0, parsed)) : 0;
-  return `<form class="score-form" data-event="${esc(event.id)}" data-team="${esc(team.id)}" novalidate>
+  return `<form class="judge-score-form" data-event="${esc(event.id)}" data-team="${esc(team.id)}" novalidate>
     ${heading}
     ${skipped ? `<p><span class="pill-note warn">${icon('clock')}${esc(t('jd.skippedTeam'))}</span></p>` : ''}
     <div class="marks-panel">
@@ -565,8 +571,11 @@ function eventDetailView(event) {
   const progress = progressFor(event);
   const assigned = isAssignedViewer(event);
   const backRow = `<div class="back-row">
-    <button class="btn btn-ghost btn-sm" type="button" data-action="back-events">${icon('arrowLeft')} ${esc(t('jd.backToEvents'))}</button>
-    <span class="pill-note ${progress.completed ? 'success' : 'warn'}">${esc(progress.completed ? t('jd.completed') : t('jd.pending'))}</span>
+    <div class="row wrap gap-8 align-center">
+      <button class="btn btn-ghost btn-sm" type="button" data-action="back-events">${icon('arrowLeft')} ${esc(t('jd.backToEvents'))}</button>
+      <span class="pill-note ${progress.completed ? 'success' : 'warn'}">${esc(progress.completed ? t('jd.completed') : t('jd.pending'))}</span>
+    </div>
+    ${state.viewer ? `<button class="btn btn-ghost btn-sm" type="button" data-action="judge-switch">${icon('logout')} ${esc(t('jd.switchJudge'))}</button>` : ''}
   </div>`;
   let body;
   if (progress.completed && sortedTeams().length > 0) body = completionView(event, progress);
@@ -908,7 +917,7 @@ function bind(root, activeEvent) {
     };
   });
 
-  const form = root.querySelector('.score-form');
+  const form = root.querySelector('.judge-score-form');
   if (form) {
     const numberInput = form.querySelector('.marks-input');
     const slider = form.querySelector('.marks-slider');

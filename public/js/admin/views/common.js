@@ -274,7 +274,25 @@ export function overview(store) {
     activityHtml = `<p class="muted small">${esc(t('overview.superOnlyActivity'))}</p>`;
   }
 
+  const judgingOpen = store.settings && store.settings.judgingOpen === true;
+  const judgingCard = `<section class="panel judging-control ${judgingOpen ? 'is-open' : 'is-closed'}" data-testid="judging-control" data-state="${judgingOpen ? 'open' : 'closed'}">
+    <div class="jc-main">
+      <span class="jc-ico">${icon(judgingOpen ? 'unlock' : 'lock')}</span>
+      <div class="jc-copy">
+        <div class="jc-head">
+          <h3>${esc(t('judging.title'))}</h3>
+          <span class="pill-note ${judgingOpen ? 'success' : 'warn'}" data-testid="judging-status" title="${esc(t(judgingOpen ? 'judging.openLabel' : 'judging.closedLabel'))}" aria-label="${esc(t(judgingOpen ? 'judging.openLabel' : 'judging.closedLabel'))}">${icon(judgingOpen ? 'unlock' : 'lock')} ${esc(t(judgingOpen ? 'judging.statusOpen' : 'judging.statusClosed'))}</span>
+        </div>
+        <p class="jc-desc">${esc(t(judgingOpen ? 'judging.openExplanation' : 'judging.closedExplanation'))}</p>
+      </div>
+    </div>
+    ${store.role === 'super'
+      ? `<div class="jc-action"><button type="button" class="btn btn-lg jc-toggle ${judgingOpen ? 'jc-close' : 'jc-open'}" data-action="${judgingOpen ? 'close-judging' : 'open-judging'}" data-testid="judging-toggle">${icon(judgingOpen ? 'lock' : 'unlock')} ${esc(t(judgingOpen ? 'judging.closeButton' : 'judging.openButton'))}</button></div>`
+      : `<p class="form-note jc-restricted">${icon('lock')} <span>${esc(t('judging.superOnly'))}</span></p>`}
+  </section>`;
+
   return `${pageHead(t('overview.title'), t('overview.subtitle'))}
+    ${judgingCard}
     <div class="grid grid-4 mb-16">${statCards}</div>
     <div class="overview-grid">
       <div class="col gap-16">

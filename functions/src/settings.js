@@ -20,13 +20,16 @@ exports.updateSettings = callable(async (request) => {
   const data = request.data || {};
   const current = await getSettings();
   const updates = {};
+  const previous = {};
   const changes = [];
 
   if (data.competitionName !== undefined) {
     const competitionName = requireString(data.competitionName, 'competitionName', { min: 2, max: 60 });
-    if (competitionName !== (current.competitionName || DEFAULT_SETTINGS.competitionName)) {
+    const previousName = current.competitionName || DEFAULT_SETTINGS.competitionName;
+    if (competitionName !== previousName) {
       updates.competitionName = competitionName;
-      changes.push(`competition name "${current.competitionName}" -> "${competitionName}"`);
+      previous.competitionName = previousName;
+      changes.push(`competition name "${previousName}" -> "${competitionName}"`);
     }
   }
   for (const key of ['allowDecimals', 'judgingOpen', 'backupEnabled', 'leaderboardVisible']) {
@@ -34,7 +37,8 @@ exports.updateSettings = callable(async (request) => {
       if (typeof data[key] !== 'boolean') fail('invalid-argument', 'VALIDATION', `${key} must be true or false`);
       if (data[key] !== current[key]) {
         updates[key] = data[key];
-        changes.push(`${key} -> ${data[key]}`);
+        previous[key] = current[key];
+        changes.push(`${key} ${current[key]} -> ${data[key]}`);
       }
     }
   }
@@ -55,14 +59,22 @@ exports.updateSettings = callable(async (request) => {
     version: nextVersion,
   }, { merge: true });
 
-  const onlyVisibility = Object.keys(updates).every((k) => k === 'leaderboardVisible');
+  const updatedKeys = Object.keys(updates);
+  const onlyVisibility = updatedKeys.length === 1 && updatedKeys[0] === 'leaderboardVisible';
+  const onlyJudging = updatedKeys.length === 1 && updatedKeys[0] === 'judgingOpen';
+  let type = ACTIVITY.SETTINGS_CHANGE;
+  let description = `Updated competition settings: ${changes.join('; ')}`;
+  if (onlyVisibility) {
+    type = ACTIVITY.LEADERBOARD_VISIBILITY;
+    description = `Public leaderboard visibility set to ${updates.leaderboardVisible ? 'VISIBLE' : 'HIDDEN'}`;
+  } else if (onlyJudging) {
+    description = `Judging ${updates.judgingOpen ? 'opened' : 'closed'} (${previous.judgingOpen} -> ${updates.judgingOpen})`;
+  }
   await logActivity(actor, {
-    type: onlyVisibility ? ACTIVITY.LEADERBOARD_VISIBILITY : ACTIVITY.SETTINGS_CHANGE,
-    description: onlyVisibility
-      ? `Public leaderboard visibility set to ${updates.leaderboardVisible ? 'VISIBLE' : 'HIDDEN'}`
-      : `Updated competition settings: ${changes.join('; ')}`,
+    type,
+    description,
     recordId: 'settings/competition',
-    meta: { changes, updates },
+    meta: { changes, updates, previous },
   });
 
   if (updates.competitionName !== undefined) {
