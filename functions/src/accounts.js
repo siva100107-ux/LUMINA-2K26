@@ -6,7 +6,12 @@ const {
   ALL_PERMISSIONS,
   NO_PERMISSIONS,
   DEFAULT_SETTINGS,
-  INITIAL_TEAM_COUNT,
+  INITIAL_TEAMS,
+  INITIAL_EVENTS,
+  EVENT_CATEGORIES,
+  EVENT_TEMPLATES,
+  MAX_MARKS,
+  MIN_MARKS,
   RECYCLE_RETENTION_DAYS,
   adminEmail,
 } = require('./constants');
@@ -96,8 +101,14 @@ exports.session = callable(async (request) => {
     fail('permission-denied', 'ACCOUNT_DISABLED', 'This account is not active. Contact the Super Admin.');
   }
   const settings = publicSafeSettings(await getSettings());
+  // Event taxonomy + template suggestions (server constants) for the Admin
+  // UI pickers. Event records themselves always come from Firestore.
+  const eventTaxonomy = {
+    eventCategories: [...EVENT_CATEGORIES],
+    eventTemplates: EVENT_TEMPLATES.map((t) => ({ name: t.name, category: t.category })),
+  };
   if (actor.kind === 'admin') {
-    return { role: actor.role, profile: publicAdmin(uid, actor.profile), settings };
+    return { role: actor.role, profile: publicAdmin(uid, actor.profile), settings, ...eventTaxonomy };
   }
   const data = actor.profile;
   return {
@@ -105,13 +116,15 @@ exports.session = callable(async (request) => {
     profile: {
       uid,
       judgeId: data.judgeId || '',
-      loginId: data.loginId || data.judgeId || '',
+      departmentId: data.departmentId || '',
+      loginId: data.loginId || data.judgeId || data.departmentId || '',
       name: data.name || '',
       contactEmail: data.contactEmail || '',
       email: data.email || '',
       active: data.active !== false,
     },
     settings,
+    ...eventTaxonomy,
   };
 });
 
@@ -300,21 +313,50 @@ async function bootstrapInitialSuperAdmin({ adminId, password, fullName = 'LUMIN
       updatedBy: 'bootstrap',
       version: 1,
     });
-    for (let i = 1; i <= INITIAL_TEAM_COUNT; i += 1) {
+    // Official initial teams (single source: constants.INITIAL_TEAMS). These
+    // documents are created exactly once, during first-run bootstrap; later
+    // restarts hit the setup-completed guard above and never re-seed.
+    INITIAL_TEAMS.forEach((name, index) => {
       const ref = db.collection('teams').doc();
       batch.set(ref, {
         id: ref.id,
-        name: `Team ${i}`,
-        nameLower: `team ${i}`,
+        name,
+        nameLower: name.toLowerCase(),
         description: '',
         color: null,
-        order: i,
+        order: index + 1,
         createdAt: nowTs,
         updatedAt: nowTs,
         createdBy: uid,
         version: 1,
       });
-    }
+    });
+    // Official initial events (single source: constants.INITIAL_EVENTS),
+    // created exactly once with the bootstrap. Other template events are
+    // created only when an Admin picks them in Event Management.
+    INITIAL_EVENTS.forEach((tpl, index) => {
+      const ref = db.collection('events').doc();
+      batch.set(ref, {
+        id: ref.id,
+        name: tpl.name,
+        nameLower: tpl.name.toLowerCase(),
+        description: '',
+        category: tpl.category,
+        active: true,
+        maxMarks: MAX_MARKS,
+        minMarks: MIN_MARKS,
+        judgeId: null,
+        order: index + 1,
+        teamCount: INITIAL_TEAMS.length,
+        scoredCount: 0,
+        completed: false,
+        completedAt: null,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+        createdBy: uid,
+        version: 1,
+      });
+    });
     batch.set(db.doc('publicMeta/app'), {
       setupComplete: true,
       competitionName: DEFAULT_SETTINGS.competitionName,
@@ -324,11 +366,11 @@ async function bootstrapInitialSuperAdmin({ adminId, password, fullName = 'LUMIN
     const actor = { uid, role: 'super', profile: { fullName: safeName, adminId: loginId } };
     batch.set(db.collection('activityLogs').doc(), activityData(actor, {
       type: ACTIVITY.SETTINGS_CHANGE,
-      description: 'Initial platform setup completed (Super Admin account + 8 teams)',
+      description: `Initial platform setup completed (Super Admin account + ${INITIAL_TEAMS.length} teams + ${INITIAL_EVENTS.length} events)`,
       recordId: uid,
     }));
     await batch.commit();
-    return { uid, adminId: loginId, email, teamCount: INITIAL_TEAM_COUNT };
+    return { uid, adminId: loginId, email, teamCount: INITIAL_TEAMS.length, eventCount: INITIAL_EVENTS.length };
   } catch (err) {
     if (uid) {
       try { await auth.deleteUser(uid); } catch (_) { /* ignore */ }

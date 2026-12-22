@@ -64,7 +64,10 @@ function normalizeSnapshot({ snapshot, version, competitionName, generatedAt, fi
   const events = (snapshot.events || []).map((e) => ({
     id: e.id,
     name: e.name || '',
+    category: e.category || 'Cultural',
+    active: e.active !== false,
     maxMarks: isNum(e.maxMarks) ? e.maxMarks : 50,
+    minMarks: isNum(e.minMarks) ? e.minMarks : 0,
     order: isNum(e.order) ? e.order : 0,
   }));
   const teams = (snapshot.teams || []).map((row) => {
@@ -131,13 +134,19 @@ export function buildCompleteReport({
     });
   }
 
-  const sortedEvents = [...events].sort(compareTeams).map((e) => ({
-    id: e.id,
-    name: e.name || '',
-    maxMarks: isNum(e.maxMarks) ? e.maxMarks : 50,
-    order: isNum(e.order) ? e.order : 0,
-    judgeId: e.judgeId || null,
-  }));
+  const sortedEvents = [...events]
+    .filter((e) => e.active !== false)
+    .sort(compareTeams)
+    .map((e) => ({
+      id: e.id,
+      name: e.name || '',
+      category: e.category || 'Cultural',
+      active: true,
+      maxMarks: isNum(e.maxMarks) ? e.maxMarks : 50,
+      minMarks: isNum(e.minMarks) ? e.minMarks : 0,
+      order: isNum(e.order) ? e.order : 0,
+      judgeId: e.judgeId || null,
+    }));
   const live = buildLiveStandings({ teams, events, scores });
   const rows = live.rows.map((r) => ({
     id: r.teamId,
@@ -219,7 +228,7 @@ export function buildEventReport({
       id: evFromModel.id,
       name: evFromModel.name,
       maxMarks: evFromModel.maxMarks,
-      judgeName: liveEv ? liveEv.judgeName || '' : eventMeta ? eventMeta.judgeName || '' : '',
+      judgeName: (eventMeta && eventMeta.judgeName) || (liveEv && liveEv.judgeName) || '',
     };
     rows = eventRowsFromMarks(complete.teams, eventId);
   } else {

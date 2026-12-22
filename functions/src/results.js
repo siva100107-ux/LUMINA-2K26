@@ -33,7 +33,7 @@ exports.releaseFinalResults = callable(async (request) => {
   const stamp = istParts(now);
   const currentRef = db.doc('finalResults/current');
   const actorName = actor.profile.fullName || actor.profile.name || '';
-  const actorLogin = actor.profile.adminId || actor.profile.judgeId || actor.uid;
+  const actorLogin = actor.profile.adminId || actor.profile.departmentId || actor.profile.judgeId || actor.uid;
 
   const outcome = await db.runTransaction(async (tx) => {
     const currentSnap = await tx.get(currentRef);
@@ -57,13 +57,17 @@ exports.releaseFinalResults = callable(async (request) => {
     if (teams.length === 0) fail('failed-precondition', 'NO_TEAMS', 'Add at least one team before releasing results');
     if (events.length === 0) fail('failed-precondition', 'NO_EVENTS', 'Create at least one event before releasing results');
 
-    const unassigned = events.filter((ev) => !ev.judgeId).map((ev) => ev.name);
+    // Only active events take part in a release; inactive events (and their
+    // stored scores) are preserved but excluded until re-activated.
+    const activeEvents = events.filter((ev) => ev.active !== false);
+    if (activeEvents.length === 0) fail('failed-precondition', 'NO_EVENTS', 'Activate at least one event before releasing results');
+    const unassigned = activeEvents.filter((ev) => !ev.judgeId).map((ev) => ev.name);
     if (unassigned.length) {
       fail('failed-precondition', 'EVENTS_UNASSIGNED', 'Every event must have an assigned Judge before releasing results', { eventNames: unassigned });
     }
 
     const teamIds = new Set(teams.map((t) => t.id));
-    const eventIds = new Set(events.map((e) => e.id));
+    const eventIds = new Set(activeEvents.map((e) => e.id));
     const scoredPairs = new Set();
     for (const s of scores) {
       if (teamIds.has(s.teamId) && eventIds.has(s.eventId) && typeof s.marks === 'number') {
@@ -72,7 +76,7 @@ exports.releaseFinalResults = callable(async (request) => {
     }
     const incomplete = [];
     let pendingCount = 0;
-    for (const ev of events) {
+    for (const ev of activeEvents) {
       const missing = teams.filter((t) => !scoredPairs.has(`${ev.id}::${t.id}`));
       if (missing.length) {
         pendingCount += missing.length;
@@ -89,7 +93,7 @@ exports.releaseFinalResults = callable(async (request) => {
     const snapshot = buildResultsSnapshot({
       competitionName: settings.competitionName || 'LUMINA 2K26',
       teams,
-      events,
+      events: activeEvents,
       scores,
       generatedAt: now,
     });

@@ -196,7 +196,7 @@ exports.restoreRecycleItem = callable(async (request) => {
     batch.delete(recycleRef);
     batch.set(db.collection('activityLogs').doc(), activityData(actor, {
       type: ACTIVITY.RECYCLE_RESTORE,
-      description: `Restored Judge "${data.judgeId}" (${data.name}) from Recycle Bin; re-assigned to ${reassigned} event(s)`,
+      description: `Restored Judge "${data.name}" (${data.departmentId || data.judgeId || targetId}) from Recycle Bin; re-assigned to ${reassigned} event(s)`,
       recordId: targetId,
       meta: { recycleId: id, type: 'judge', reassignedEvents: reassigned },
       date: now,
@@ -207,7 +207,12 @@ exports.restoreRecycleItem = callable(async (request) => {
       type: 'judge',
       id: targetId,
       reassignedEvents: reassigned,
-      ...(accessCode ? { accessCode, judgeId: data.judgeId || '', name: data.name || '' } : {}),
+      ...(accessCode ? {
+        accessCode,
+        judgeId: data.judgeId || '',
+        departmentId: data.departmentId || '',
+        name: data.name || '',
+      } : {}),
     };
   }
 

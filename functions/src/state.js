@@ -47,7 +47,7 @@ async function getActor(uid, token = null) {
       profile: {
         ...data,
         uid,
-        loginId: data.loginId || data.judgeId || '',
+        loginId: data.loginId || data.departmentId || data.judgeId || uid,
       },
     };
   }
@@ -61,7 +61,7 @@ function actorLabel(actor) {
 
 function actorLoginId(actor) {
   if (!actor) return 'system';
-  return actor.profile.adminId || actor.profile.judgeId || actor.profile.loginId || actor.uid;
+  return actor.profile.adminId || actor.profile.departmentId || actor.profile.judgeId || actor.profile.loginId || actor.uid;
 }
 
 function hasPermission(actor, permission) {
@@ -240,7 +240,7 @@ async function recomputeAllEvents() {
 async function recomputeEvent(eventId) {
   const eventRef = db.doc(`events/${eventId}`);
   const eventSnap = await eventRef.get();
-  if (!eventSnap.exists) return;
+  if (!eventSnap.exists) return null;
   const [teamsSnap, scoresSnap] = await Promise.all([
     db.collection('teams').get(),
     db.collection('scores').where('eventId', '==', eventId).get(),
@@ -259,6 +259,7 @@ async function recomputeEvent(eventId) {
       : null,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  return { teamCount, scoredCount, completed };
 }
 
 module.exports = {

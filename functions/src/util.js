@@ -7,6 +7,9 @@ const {
   MIN_MARKS,
   MAX_DECIMALS,
   PERMISSION_KEYS,
+  EVENT_CATEGORIES,
+  DEFAULT_EVENT_CATEGORY,
+  canonicalEventCategory,
 } = require('./constants');
 
 // ---------------------------------------------------------------------------
@@ -40,6 +43,33 @@ function normalizeLoginId(value, field = 'loginId') {
     fail('invalid-argument', 'INVALID_LOGIN_ID', `${field} may only contain letters, numbers, dot, dash and underscore (3-24 chars)`, { field });
   }
   return raw.toLowerCase();
+}
+
+/** Department ID is the human-facing Judge identifier (Name + Department ID). */
+function normalizeDepartmentId(value, field = 'departmentId') {
+  const out = requireString(value, field, { min: 1, max: 64 });
+  if (/[\u0000-\u001f\u007f]/.test(out)) {
+    fail('invalid-argument', 'VALIDATION', `${field} contains invalid characters`, { field });
+  }
+  return out;
+}
+
+/** Case-insensitive uniqueness key for Department ID. */
+function departmentIdKey(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+/** Validates an event category; omitted values fall back to the default. */
+function normalizeEventCategory(value, { optional = false } = {}) {
+  if (value === undefined || value === null || value === '') {
+    if (optional) return null;
+    return DEFAULT_EVENT_CATEGORY;
+  }
+  const canonical = canonicalEventCategory(value);
+  if (!canonical) {
+    fail('invalid-argument', 'VALIDATION', `category must be one of: ${EVENT_CATEGORIES.join(', ')}`, { field: 'category' });
+  }
+  return canonical;
 }
 
 function validatePassword(value, field = 'password') {
@@ -210,12 +240,18 @@ function computeRanks(rows) {
  * Pending events are never included in totals. Zero marks ARE included.
  */
 function buildResultsSnapshot({ competitionName, teams, events, scores, generatedAt = new Date() }) {
+  // Only active events take part in an official release. Inactive events keep
+  // their stored scores but are excluded from the snapshot until re-activated.
   const sortedEvents = [...events]
+    .filter((ev) => ev.active !== false)
     .sort(compareTeamsForDisplay)
     .map((ev) => ({
       id: ev.id,
       name: ev.name,
+      category: canonicalEventCategory(ev.category) || DEFAULT_EVENT_CATEGORY,
+      active: true,
       maxMarks: Number.isFinite(ev.maxMarks) ? ev.maxMarks : MAX_MARKS,
+      minMarks: Number.isFinite(ev.minMarks) ? ev.minMarks : MIN_MARKS,
       order: Number.isFinite(ev.order) ? ev.order : 0,
     }));
 
@@ -321,6 +357,7 @@ function publicJudge(uid, data) {
     judgeId: data.judgeId || '',
     loginId: data.loginId || data.judgeId || '',
     name: data.name || '',
+    departmentId: data.departmentId || '',
     contactEmail: data.contactEmail || '',
     email: data.email || '',
     active: data.active !== false,
@@ -332,6 +369,7 @@ function publicSafeSettings(settings = {}) {
   return {
     competitionName: settings.competitionName || 'LUMINA 2K26',
     allowDecimals: settings.allowDecimals === true,
+    judgingOpen: settings.judgingOpen === true,
     leaderboardVisible: settings.leaderboardVisible !== false,
     backupEnabled: settings.backupEnabled !== false,
     timezone: settings.timezone || 'Asia/Kolkata',
@@ -342,6 +380,8 @@ module.exports = {
   fail,
   requireString,
   normalizeLoginId,
+  normalizeDepartmentId,
+  departmentIdKey,
   validatePassword,
   generateAccessCode,
   hashAccessCode,
@@ -350,6 +390,7 @@ module.exports = {
   ACCESS_CODE_LENGTH,
   normalizeEmail,
   normalizePermissions,
+  normalizeEventCategory,
   validateMarks,
   clampString,
   cleanColor,

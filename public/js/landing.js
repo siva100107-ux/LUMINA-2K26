@@ -43,7 +43,7 @@ function renderStats() {
   $('#statEvents').textContent = state.errors.events
     ? t('landing.dataUnavailable')
     : state.ready.events
-      ? String(state.events.length)
+      ? String(state.events.filter((e) => e.active !== false).length)
       : t('common.loading');
   const statusEl = $('#statStatus');
   const pill = $('#finalStatusPill');

@@ -40,8 +40,9 @@ module.exports = {
   resetJudgeAccessCode: judges.resetJudgeAccessCode,
   deleteJudge: judges.deleteJudge,
 
-  // ---- Judge Portal (public bootstrap + passwordless access-code verification) ----
+  // ---- Judge Portal (public bootstrap + profile sign-in / access-code verification) ----
   getJudgePortal: portal.getJudgePortal,
+  judgeSignIn: portal.judgeSignIn,
   verifyJudgeAccess: portal.verifyJudgeAccess,
 
   // ---- Teams ----

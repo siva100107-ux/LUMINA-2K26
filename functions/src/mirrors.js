@@ -2,7 +2,7 @@
 
 const { onDocumentWritten } = require('firebase-functions/v2/firestore');
 const { db, FieldValue } = require('./db');
-const { REGION, MAX_MARKS, MIN_MARKS } = require('./constants');
+const { REGION, MAX_MARKS, MIN_MARKS, DEFAULT_EVENT_CATEGORY, canonicalEventCategory } = require('./constants');
 
 const TRIGGER_OPTS = { region: REGION, retry: false };
 
@@ -27,6 +27,7 @@ function publicJudgeData(id, d) {
   return {
     id,
     judgeId: d.judgeId || '',
+    departmentId: d.departmentId || '',
     name: d.name || '',
     active: d.active !== false,
     updatedAt: FieldValue.serverTimestamp(),
@@ -38,6 +39,8 @@ function publicEventData(id, d) {
     id,
     name: d.name || '',
     description: d.description || '',
+    category: canonicalEventCategory(d.category) || DEFAULT_EVENT_CATEGORY,
+    active: d.active !== false,
     order: Number.isFinite(d.order) ? d.order : 0,
     maxMarks: Number.isFinite(d.maxMarks) ? d.maxMarks : MAX_MARKS,
     minMarks: Number.isFinite(d.minMarks) ? d.minMarks : MIN_MARKS,
@@ -67,6 +70,7 @@ function publicSettingsData(d) {
   return {
     competitionName,
     allowDecimals: d.allowDecimals === true,
+    judgingOpen: d.judgingOpen === true,
     leaderboardVisible: d.leaderboardVisible !== false,
     backupEnabled: d.backupEnabled !== false,
     updatedAt: FieldValue.serverTimestamp(),

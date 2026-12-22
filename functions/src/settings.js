@@ -29,7 +29,7 @@ exports.updateSettings = callable(async (request) => {
       changes.push(`competition name "${current.competitionName}" -> "${competitionName}"`);
     }
   }
-  for (const key of ['allowDecimals', 'backupEnabled', 'leaderboardVisible']) {
+  for (const key of ['allowDecimals', 'judgingOpen', 'backupEnabled', 'leaderboardVisible']) {
     if (data[key] !== undefined) {
       if (typeof data[key] !== 'boolean') fail('invalid-argument', 'VALIDATION', `${key} must be true or false`);
       if (data[key] !== current[key]) {

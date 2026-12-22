@@ -11,7 +11,11 @@
     "serve": "firebase emulators:start --only functions",
     "deploy": "firebase deploy --only functions",
     "test": "node --test test/*.test.mjs",
-    "bootstrap:super": "node scripts/bootstrap-super-admin.js"
+    "bootstrap:super": "node scripts/bootstrap-super-admin.js",
+    "teams:official": "node scripts/apply-official-team-names.js",
+    "teams:official:dry-run": "node scripts/apply-official-team-names.js --dry-run",
+    "events:initial": "node scripts/apply-initial-events.js",
+    "events:initial:dry-run": "node scripts/apply-initial-events.js --dry-run"
   },
   "dependencies": {
     "firebase-admin": "^13.5.0",

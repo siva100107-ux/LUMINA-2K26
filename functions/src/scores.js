@@ -10,6 +10,7 @@ const {
   getSettings,
   logActivity,
   notificationData,
+  recomputeEvent,
 } = require('./state');
 const { callable } = require('./http');
 
@@ -28,11 +29,15 @@ exports.saveScore = callable(async (request) => {
   const eventId = requireString(data.eventId, 'eventId', { min: 1, max: 128 });
   const teamId = requireString(data.teamId, 'teamId', { min: 1, max: 128 });
   const settings = await getSettings();
+  if (settings.judgingOpen !== true) {
+    fail('failed-precondition', 'JUDGING_CLOSED', 'Judging is currently closed. Please wait until the Admin opens judging.');
+  }
   const marks = validateMarks(data.marks, settings.allowDecimals === true);
 
   const uid = actor.uid;
   const judgeName = actor.profile.name || '';
-  const judgeLoginId = actor.profile.judgeId || '';
+  const judgeDepartmentId = actor.profile.departmentId || '';
+  const judgeLoginId = judgeDepartmentId || actor.profile.judgeId || '';
   const now = new Date();
   const stamp = istParts(now);
 
@@ -48,6 +53,9 @@ exports.saveScore = callable(async (request) => {
     const event = eventSnap.data();
     if (event.judgeId !== uid) {
       fail('permission-denied', 'EVENT_NOT_ASSIGNED', 'You are not the assigned Judge for this event');
+    }
+    if (event.active === false) {
+      fail('failed-precondition', 'EVENT_INACTIVE', 'This event is inactive and cannot accept scores');
     }
     if (existingSnap.exists) {
       fail('already-exists', 'ALREADY_SCORED', 'This team already has a saved score for this event. Judges cannot edit saved scores.');
@@ -70,6 +78,7 @@ exports.saveScore = callable(async (request) => {
       marks,
       judgeId: uid,
       judgeName,
+      judgeDepartmentId,
       judgeLoginId,
       version: 1,
       createdBy: uid,
@@ -115,6 +124,7 @@ exports.saveScore = callable(async (request) => {
       judgeId: judgeLoginId,
       judgeUid: uid,
       judgeName,
+      judgeDepartmentId,
       eventId,
       eventName: event.name,
       teamId,
@@ -122,7 +132,7 @@ exports.saveScore = callable(async (request) => {
       marks,
       scoreId: scoreRef.id,
       title: 'Score saved',
-      message: `${judgeName} (${judgeLoginId}) saved ${marks} marks for ${teamName} in ${event.name}`,
+      message: `${judgeName}${judgeLoginId ? ` (${judgeLoginId})` : ''} saved ${marks} marks for ${teamName} in ${event.name}`,
     }, now));
 
     if (results && results.published === true) {
@@ -139,16 +149,29 @@ exports.saveScore = callable(async (request) => {
     };
   });
 
+  // Recompute the event counters from the actual team and score documents so
+  // completion can never drift because of cached counters or orphaned scores.
+  let progress = null;
+  try {
+    progress = await recomputeEvent(eventId);
+  } catch (err) {
+    console.warn('saveScore: event progress recompute skipped:', err && err.message);
+  }
+  if (progress) {
+    result.eventCompleted = progress.completed;
+    result.scoredCount = progress.scoredCount;
+    result.teamCount = progress.teamCount;
+  }
   return result;
 });
 
 // ---------------------------------------------------------------------------
 // Edit a saved score.
 //  * Before Final Results are released: an Admin with "scores" permission may
-//    edit any saved score (Super Admin always). Judges may not edit.
-//  * After Final Results are released: ONLY the user (Judge or Admin) who
-//    released the current version may correct scores (Super Admin may also
-//    correct). Each correction marks the results as needing re-release.
+//    edit any saved score (Super Admin always). Judges may never edit.
+//  * After Final Results are released: ONLY the Admin who released the current
+//    version or the Super Admin may correct scores. Each correction marks the
+//    results as needing re-release.
 //  * Locked results reject every edit.
 //  * Optimistic concurrency: if `expectedVersion` is stale and
 //    `confirmOverwrite` is not true, the transaction aborts with a conflict
@@ -183,21 +206,17 @@ exports.editScore = callable(async (request) => {
       fail('failed-precondition', 'RESULTS_LOCKED', 'Final results are locked. Unlock them before correcting scores.');
     }
 
-    if (actor.kind === 'judge') {
-      if (!postRelease) {
-        fail('permission-denied', 'FORBIDDEN', 'Judges cannot edit saved scores before Final Results are released');
+    // Judges can never edit a saved score. Only an authorized Admin can edit
+    // (before release) or the releasing Admin / Super Admin (after release).
+    if (actor.kind !== 'admin') {
+      fail('permission-denied', 'FORBIDDEN', 'Judges cannot edit saved scores');
+    }
+    if (postRelease) {
+      if (results.releasedByUid !== actor.uid && actor.role !== 'super') {
+        fail('permission-denied', 'ONLY_RELEASER', 'Only the Admin who released the Final Results (or the Super Admin) can correct scores');
       }
-      if (results.releasedByUid !== actor.uid) {
-        fail('permission-denied', 'ONLY_RELEASER', 'Only the Judge/Admin who released the Final Results can correct scores');
-      }
-    } else {
-      if (postRelease) {
-        if (results.releasedByUid !== actor.uid && actor.role !== 'super') {
-          fail('permission-denied', 'ONLY_RELEASER', 'Only the Judge/Admin who released the Final Results (or the Super Admin) can correct scores');
-        }
-      } else if (!hasPermission(actor, 'scores')) {
-        fail('permission-denied', 'FORBIDDEN', 'Missing "scores" permission', { permission: 'scores' });
-      }
+    } else if (!hasPermission(actor, 'scores')) {
+      fail('permission-denied', 'FORBIDDEN', 'Missing "scores" permission', { permission: 'scores' });
     }
 
     const latestVersion = Number.isInteger(currentScore.version) ? currentScore.version : 1;
@@ -222,7 +241,7 @@ exports.editScore = callable(async (request) => {
     const newVersion = latestVersion + 1;
     const action = postRelease ? 'correction' : 'admin_edit';
     const actorName = actor.profile.fullName || actor.profile.name || '';
-    const actorLogin = actor.profile.adminId || actor.profile.judgeId || actor.uid;
+    const actorLogin = actor.profile.adminId || actor.profile.departmentId || actor.profile.judgeId || actor.uid;
     const eventName = eventSnap.exists ? eventSnap.data().name : (currentScore.eventName || '');
     const teamName = teamSnap.exists ? teamSnap.data().name : (currentScore.teamName || '');
 

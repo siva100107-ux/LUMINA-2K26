@@ -1,1 +1,1 @@
-export { events as render } from './common.js';
+export { events as render, setEventSearch, setEventCategoryFilter } from './common.js';

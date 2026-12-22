@@ -5,8 +5,8 @@ const { ACTIVITY } = require('./constants');
 const {
   fail,
   requireString,
-  normalizeLoginId,
-  normalizeEmail,
+  normalizeDepartmentId,
+  departmentIdKey,
   publicJudge,
   generateAccessCode,
   hashAccessCode,
@@ -16,9 +16,27 @@ const { callable } = require('./http');
 const { recycleEntry, newRecycleRef } = require('./recycleCore');
 
 // Passwordless Judge identities: judges never sign in with an e-mail/password.
-// Each profile gets a passwordless Firebase Auth user (for server-issued custom
-// tokens) and a 6-digit access code hashed with scrypt. The plaintext access
-// code is returned ONCE to the Admin and never stored.
+// Each profile is keyed by an internal Firebase UID (the judges/{uid} document
+// ID) and has a 6-digit access code hashed with scrypt. Admins only enter the
+// Judge's Name and Department ID; the plaintext access code is returned ONCE
+// and never stored.
+
+function judgeIdentifier(judge) {
+  return (judge && (judge.departmentId || judge.judgeId)) || '';
+}
+
+async function assertDepartmentIdUnique(departmentId, excludeUid = null) {
+  const wanted = departmentIdKey(departmentId);
+  const snap = await db.collection('judges').get();
+  for (const doc of snap.docs) {
+    if (doc.id === excludeUid) continue;
+    const d = doc.data() || {};
+    const existing = departmentIdKey(d.departmentIdLower || d.departmentId || '');
+    if (existing && existing === wanted) {
+      fail('already-exists', 'DEPARTMENT_ID_TAKEN', 'This Department ID is already in use');
+    }
+  }
+}
 
 async function createJudgeAuthUser(uid, displayName) {
   try {
@@ -51,12 +69,10 @@ async function tryRevokeJudgeTokens(uid) {
 exports.createJudge = callable(async (request) => {
   const actor = await requireAdmin(request, 'judges');
   const data = request.data || {};
-  const judgeId = normalizeLoginId(data.judgeId, 'judgeId');
   const name = requireString(data.name, 'name', { min: 2, max: 80 });
-  const contactEmail = normalizeEmail(data.contactEmail, 'contactEmail', { optional: true });
+  const departmentId = normalizeDepartmentId(data.departmentId, 'departmentId');
 
-  const existing = await db.collection('judges').where('judgeId', '==', judgeId).limit(1).get();
-  if (!existing.empty) fail('already-exists', 'LOGIN_ID_TAKEN', 'This Judge ID is already in use');
+  await assertDepartmentIdUnique(departmentId);
 
   const judgeRef = db.collection('judges').doc();
   const uid = judgeRef.id;
@@ -69,11 +85,9 @@ exports.createJudge = callable(async (request) => {
     const nowTs = FieldValue.serverTimestamp();
     await judgeRef.set({
       uid,
-      judgeId,
-      loginId: judgeId,
       name,
-      contactEmail,
-      email: '',
+      departmentId,
+      departmentIdLower: departmentIdKey(departmentId),
       active: true,
       accessSalt,
       accessHash,
@@ -85,16 +99,17 @@ exports.createJudge = callable(async (request) => {
     });
     await logActivity(actor, {
       type: ACTIVITY.JUDGE_CREATE,
-      description: `Created Judge "${judgeId}" (${name}) with a one-time access code`,
+      description: `Created Judge "${name}" (${departmentId}) with a one-time access code`,
       recordId: uid,
-      meta: { judgeId, name },
+      meta: { uid, departmentId, name },
     });
   } catch (err) {
+    try { await judgeRef.delete(); } catch (_) { /* ignore */ }
     try { await auth.deleteUser(uid); } catch (_) { /* ignore */ }
     throw err;
   }
   // The plaintext code is shown to the Admin once and stored only as a hash.
-  return { uid, judgeId, name, accessCode };
+  return { uid, name, departmentId, accessCode };
 });
 
 exports.updateJudge = callable(async (request) => {
@@ -108,18 +123,6 @@ exports.updateJudge = callable(async (request) => {
   const parts = [];
   let activityType = ACTIVITY.JUDGE_EDIT;
 
-  if (data.judgeId !== undefined) {
-    const judgeId = normalizeLoginId(data.judgeId, 'judgeId');
-    if (judgeId !== current.judgeId) {
-      const duplicate = await db.collection('judges').where('judgeId', '==', judgeId).limit(1).get();
-      if (!duplicate.empty && duplicate.docs[0].id !== uid) {
-        fail('already-exists', 'LOGIN_ID_TAKEN', 'This Judge ID is already in use');
-      }
-      updates.judgeId = judgeId;
-      updates.loginId = judgeId;
-      parts.push(`Judge ID "${current.judgeId}" -> "${judgeId}"`);
-    }
-  }
   if (data.name !== undefined) {
     const name = requireString(data.name, 'name', { min: 2, max: 80 });
     if (name !== current.name) {
@@ -128,11 +131,13 @@ exports.updateJudge = callable(async (request) => {
       await tryUpdateAuthUser(uid, { displayName: name });
     }
   }
-  if (data.contactEmail !== undefined) {
-    const contactEmail = normalizeEmail(data.contactEmail, 'contactEmail', { optional: true });
-    if (contactEmail !== (current.contactEmail || '')) {
-      updates.contactEmail = contactEmail;
-      parts.push('contact e-mail updated');
+  if (data.departmentId !== undefined) {
+    const departmentId = normalizeDepartmentId(data.departmentId, 'departmentId');
+    if (departmentId !== (current.departmentId || '')) {
+      await assertDepartmentIdUnique(departmentId, uid);
+      updates.departmentId = departmentId;
+      updates.departmentIdLower = departmentIdKey(departmentId);
+      parts.push(`Department ID "${judgeIdentifier(current) || '-'}" -> "${departmentId}"`);
     }
   }
   if (data.active !== undefined) {
@@ -154,18 +159,36 @@ exports.updateJudge = callable(async (request) => {
       }
     }
   }
-  if (!parts.length) fail('invalid-argument', 'VALIDATION', 'Nothing to update');
+  if (!parts.length) {
+    return {
+      ok: true,
+      changed: false,
+      uid,
+      name: current.name || '',
+      departmentId: current.departmentId || '',
+      judgeId: current.judgeId || '',
+      active: current.active !== false,
+    };
+  }
   updates.updatedAt = FieldValue.serverTimestamp();
   updates.updatedBy = actor.uid;
   updates.version = (current.version || 1) + 1;
   await db.doc(`judges/${uid}`).update(updates);
   await logActivity(actor, {
     type: activityType,
-    description: `Updated Judge "${current.judgeId}" (${current.name}): ${parts.join('; ')}`,
+    description: `Updated Judge "${current.name}" (${judgeIdentifier(current) || '-'}): ${parts.join('; ')}`,
     recordId: uid,
     meta: { changes: parts },
   });
-  return { ok: true, uid, judgeId: updates.judgeId || current.judgeId, active: updates.active !== undefined ? updates.active : current.active !== false };
+  return {
+    ok: true,
+    changed: true,
+    uid,
+    name: updates.name || current.name || '',
+    departmentId: updates.departmentId || current.departmentId || '',
+    judgeId: current.judgeId || '',
+    active: updates.active !== undefined ? updates.active : current.active !== false,
+  };
 });
 
 // Generates a fresh access code for the Judge. The previous code stops working
@@ -190,10 +213,17 @@ exports.resetJudgeAccessCode = callable(async (request) => {
   await tryRevokeJudgeTokens(uid);
   await logActivity(actor, {
     type: ACTIVITY.JUDGE_ACCESS_RESET,
-    description: `Generated a new access code for Judge "${current.judgeId}" (${current.name}); previous sessions invalidated`,
+    description: `Generated a new access code for Judge "${current.name}" (${judgeIdentifier(current) || '-'}); previous sessions invalidated`,
     recordId: uid,
   });
-  return { ok: true, uid, judgeId: current.judgeId, name: current.name, accessCode };
+  return {
+    ok: true,
+    uid,
+    name: current.name || '',
+    departmentId: current.departmentId || '',
+    judgeId: current.judgeId || '',
+    accessCode,
+  };
 });
 
 exports.deleteJudge = callable(async (request) => {
@@ -214,7 +244,7 @@ exports.deleteJudge = callable(async (request) => {
   const batch = db.batch();
   batch.set(recycleRef, recycleEntry({
     type: 'judge',
-    name: `${judge.name} (${judge.judgeId})`,
+    name: `${judge.name} (${judgeIdentifier(judge) || uid})`,
     data: judge,
     cascade: { eventIds },
     actor,
@@ -226,9 +256,9 @@ exports.deleteJudge = callable(async (request) => {
   }
   batch.set(db.collection('activityLogs').doc(), activityData(actor, {
     type: ACTIVITY.JUDGE_DELETE,
-    description: `Deleted Judge "${judge.judgeId}" (${judge.name}); unassigned from ${eventIds.length} event(s); moved to Recycle Bin`,
+    description: `Deleted Judge "${judge.name}" (${judgeIdentifier(judge) || uid}); unassigned from ${eventIds.length} event(s); moved to Recycle Bin`,
     recordId: uid,
-    meta: { eventIds },
+    meta: { eventIds, departmentId: judge.departmentId || '' },
   }));
   await batch.commit();
   await tryUpdateAuthUser(uid, { disabled: true });

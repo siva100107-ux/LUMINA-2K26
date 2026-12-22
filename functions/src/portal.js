@@ -1,9 +1,9 @@
 'use strict';
 
 const { db, auth, FieldValue } = require('./db');
-const { ACTIVITY } = require('./constants');
+const { ACTIVITY, requireJudgeAccessCode } = require('./constants');
 const { fail, compareTeamsForDisplay, publicSafeSettings, verifyAccessCode, isValidAccessCodeFormat } = require('./util');
-const { getActor, logActivity } = require('./state');
+const { getActor, getSettings, logActivity } = require('./state');
 const { callable } = require('./http');
 const { projections } = require('./mirrors');
 
@@ -118,6 +118,7 @@ exports.getJudgePortal = callable(async (request) => {
     .sort(compareTeamsForDisplay);
   const events = eventsSnap.docs
     .map((d) => stripUpdatedAt(publicEventData(d.id, d.data())))
+    .filter((e) => e.active !== false)
     .sort(compareTeamsForDisplay);
   const judges = judgesSnap.docs
     .map((d) => stripUpdatedAt(publicJudgeData(d.id, d.data())))
@@ -157,9 +158,10 @@ exports.getJudgePortal = callable(async (request) => {
           kind: 'judge',
           uid: actor.uid,
           judgeId: actor.profile.judgeId || '',
+          departmentId: actor.profile.departmentId || '',
           name: actor.profile.name || '',
           isReleaser: Boolean(rd && rd.releasedByUid === actor.uid),
-          canCorrect: Boolean(rd && rd.published === true && rd.locked !== true && rd.releasedByUid === actor.uid),
+          canCorrect: false,
         };
       }
     } catch (_) {
@@ -167,16 +169,120 @@ exports.getJudgePortal = callable(async (request) => {
     }
   }
 
-  return { settings, teams, events, judges, scores, finalResults, viewer };
+  return {
+    settings,
+    teams,
+    events,
+    judges,
+    scores,
+    finalResults,
+    viewer,
+    authMode: {
+      requireJudgeAccessCode,
+      judgingOpen: settings.judgingOpen === true,
+    },
+  };
+}, { auth: false });
+
+async function ensureJudgeAuthUser(uid, judge) {
+  // Make sure a passwordless Firebase Auth user exists and is enabled for the
+  // Judge so custom-token sign-in works even for legacy/migrated records.
+  try {
+    const user = await auth.getUser(uid);
+    if (user.disabled) await auth.updateUser(uid, { disabled: false });
+  } catch (err) {
+    if (err && err.code === 'auth/user-not-found') {
+      try {
+        await auth.createUser({ uid, displayName: judge.name || '' });
+      } catch (e2) {
+        if (!e2 || e2.code !== 'auth/uid-already-exists') throw e2;
+      }
+    } else {
+      throw err;
+    }
+  }
+}
+
+async function mintJudgeSessionToken(uid, judge) {
+  const accessVersion = Number.isInteger(judge.accessVersion) ? judge.accessVersion : 1;
+  // Persist the access version as a custom claim so refreshed ID tokens keep
+  // it, then mint a short-lived custom token bound to that version.
+  await auth.setCustomUserClaims(uid, { judgeAccessVersion: accessVersion });
+  return auth.createCustomToken(uid, { judgeAccessVersion: accessVersion });
+}
+
+function judgeProfile(uid, judge) {
+  return {
+    uid,
+    judgeId: judge.judgeId || '',
+    departmentId: judge.departmentId || '',
+    name: judge.name || '',
+  };
+}
+
+function assertJudgingOpen(settings) {
+  if (settings.judgingOpen !== true) {
+    fail('failed-precondition', 'JUDGING_CLOSED', 'Judging is currently closed. Please wait until the Admin opens judging.');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Judge sign-in by profile selection (current flow).
+// Gated by the single server-side `requireJudgeAccessCode` flag in constants:
+// when false, an active Judge is selected from the Judge Portal dropdown and
+// this callable returns a custom auth token for that Judge's UID. Judging must
+// be open ("Judging Open" Admin setting, default OFF); saveScore enforces the
+// same setting and all assignment/active/duplicate checks still run there.
+// ---------------------------------------------------------------------------
+exports.judgeSignIn = callable(async (request) => {
+  if (requireJudgeAccessCode) {
+    fail('failed-precondition', 'ACCESS_CODE_REQUIRED', 'Access-code sign-in is required. Open your personal Judge access link.');
+  }
+  const settings = await getSettings();
+  assertJudgingOpen(settings);
+
+  const data = request.data || {};
+  const uid = typeof data.uid === 'string' ? data.uid.trim() : '';
+  if (!uid || uid.length > 128 || !/^[A-Za-z0-9._-]+$/.test(uid)) {
+    fail('not-found', 'JUDGE_NOT_FOUND', 'Judge not found.');
+  }
+  const judgeRef = db.doc(`judges/${uid}`);
+  const judgeSnap = await judgeRef.get();
+  if (!judgeSnap.exists) {
+    fail('not-found', 'JUDGE_NOT_FOUND', 'Judge not found.');
+  }
+  const judge = judgeSnap.data();
+  if (judge.active === false) {
+    fail('permission-denied', 'ACCOUNT_DISABLED', 'This Judge profile is inactive. Please contact the Admin.');
+  }
+
+  await ensureJudgeAuthUser(uid, judge);
+  const token = await mintJudgeSessionToken(uid, judge);
+
+  // Audit + last-login timestamp (never blocks the sign-in result).
+  try {
+    await judgeRef.update({ lastLoginAt: FieldValue.serverTimestamp() });
+    await logActivity({ uid, role: 'judge', profile: { ...judge, uid } }, {
+      type: ACTIVITY.JUDGE_SESSION,
+      description: `Judge "${judge.name}" (${judge.departmentId || judge.judgeId || uid}) signed in to the Judge Portal`,
+      recordId: uid,
+    });
+  } catch (err) {
+    console.warn('Judge session audit write failed:', err && err.message);
+  }
+
+  return { token, judge: judgeProfile(uid, judge) };
 }, { auth: false });
 
 // ---------------------------------------------------------------------------
-// Passwordless Judge verification.
-// The Judge picks their profile and enters the 6-digit access code issued by
-// the Admin. A correct code returns a short-lived Firebase custom token bound
-// to the judge's uid + access version. The frontend exchanges it for a normal
-// Firebase ID token; every scoring callable verifies that token server-side
-// and re-checks assignment + active status. Brute-force attempts are throttled.
+// Passwordless Judge verification (legacy access-code flow).
+// Kept behind the single server-side `requireJudgeAccessCode` flag so it can
+// be turned back on later. The Judge picks their profile and enters the
+// 6-digit access code issued by the Admin. A correct code returns a short-lived
+// Firebase custom token bound to the judge's uid + access version. The
+// frontend exchanges it for a normal Firebase ID token; every scoring callable
+// verifies that token server-side and re-checks assignment + active status.
+// Brute-force attempts are throttled.
 // ---------------------------------------------------------------------------
 const RATE_WINDOW_MS = 10 * 60 * 1000;
 const MAX_FAILS_PER_JUDGE = 8;
@@ -206,34 +312,52 @@ function bumpBucket(key, now) {
 }
 
 exports.verifyJudgeAccess = callable(async (request) => {
+  if (!requireJudgeAccessCode) {
+    fail('failed-precondition', 'ACCESS_CODE_DISABLED', 'Access-code sign-in is disabled. Select your name in the Judge Portal.');
+  }
+  const settings = await getSettings();
+  assertJudgingOpen(settings);
   const data = request.data || {};
-  const judgeId = typeof data.judgeId === 'string' ? data.judgeId.trim().toLowerCase() : '';
+  // `judgeId` is the identifier carried by the access link. New links use the
+  // internal Judge UID (judges/{uid}); legacy links use the stored judgeId.
+  const rawIdentifier = typeof data.judgeId === 'string'
+    ? data.judgeId.trim()
+    : (typeof data.identifier === 'string' ? data.identifier.trim() : '');
+  const identifierKey = rawIdentifier.toLowerCase();
   const accessCode = data.accessCode === undefined || data.accessCode === null ? '' : String(data.accessCode).trim();
   const rawIp = (request.rawRequest && (request.rawRequest.ip || (request.rawRequest.headers && request.rawRequest.headers['x-forwarded-for']))) || 'unknown';
   const ip = String(rawIp).split(',')[0].trim() || 'unknown';
   const now = Date.now();
-  const judgeKey = `judge:${judgeId}|${ip}`;
+  const judgeKey = `judge:${identifierKey}|${ip}`;
   const ipKey = `ip:${ip}`;
 
   if (bucketCount(judgeKey, now) >= MAX_FAILS_PER_JUDGE || bucketCount(ipKey, now) >= MAX_FAILS_PER_IP) {
     fail('resource-exhausted', 'TOO_MANY_REQUESTS', 'Too many attempts. Please wait a moment and try again.');
   }
 
-  if (!judgeId || judgeId.length > 64 || !isValidAccessCodeFormat(accessCode)) {
+  if (!rawIdentifier || rawIdentifier.length > 128 || !/^[A-Za-z0-9._-]+$/.test(rawIdentifier) || !isValidAccessCodeFormat(accessCode)) {
     bumpBucket(judgeKey, now);
     bumpBucket(ipKey, now);
     fail('permission-denied', 'INVALID_ACCESS_CODE', 'Incorrect Judge ID or access code.');
   }
 
-  const snap = await db.collection('judges').where('judgeId', '==', judgeId).limit(1).get();
-  if (snap.empty) {
+  let judgeDoc = null;
+  const directSnap = await db.doc(`judges/${rawIdentifier}`).get();
+  if (directSnap.exists) {
+    judgeDoc = directSnap;
+  } else {
+    // Backward compatibility for previously generated access links.
+    const legacySnap = await db.collection('judges').where('judgeId', '==', identifierKey).limit(1).get();
+    if (!legacySnap.empty) judgeDoc = legacySnap.docs[0];
+  }
+  if (!judgeDoc) {
     bumpBucket(judgeKey, now);
     bumpBucket(ipKey, now);
     fail('permission-denied', 'INVALID_ACCESS_CODE', 'Incorrect Judge ID or access code.');
   }
-  const judgeRef = snap.docs[0].ref;
-  const uid = snap.docs[0].id;
-  const judge = snap.docs[0].data();
+  const judgeRef = judgeDoc.ref;
+  const uid = judgeDoc.id;
+  const judge = judgeDoc.data();
   if (judge.active === false) {
     bumpBucket(judgeKey, now);
     bumpBucket(ipKey, now);
@@ -247,45 +371,22 @@ exports.verifyJudgeAccess = callable(async (request) => {
   }
   attempts.delete(judgeKey);
 
-  // Make sure a passwordless Firebase Auth user exists and is enabled for the
-  // Judge so custom-token sign-in works even for legacy/migrated records.
-  try {
-    const user = await auth.getUser(uid);
-    if (user.disabled) await auth.updateUser(uid, { disabled: false });
-  } catch (err) {
-    if (err && err.code === 'auth/user-not-found') {
-      try {
-        await auth.createUser({ uid, displayName: judge.name || '' });
-      } catch (e2) {
-        if (!e2 || e2.code !== 'auth/uid-already-exists') throw e2;
-      }
-    } else {
-      throw err;
-    }
-  }
-
-  const accessVersion = Number.isInteger(judge.accessVersion) ? judge.accessVersion : 1;
-  // Persist the access version as a custom claim so refreshed ID tokens keep
-  // it, then mint a short-lived custom token bound to that version.
-  await auth.setCustomUserClaims(uid, { judgeAccessVersion: accessVersion });
-  const token = await auth.createCustomToken(uid, { judgeAccessVersion: accessVersion });
+  await ensureJudgeAuthUser(uid, judge);
+  const token = await mintJudgeSessionToken(uid, judge);
 
   // Audit + last-login timestamp (never blocks the verification result).
   try {
     await judgeRef.update({ lastLoginAt: FieldValue.serverTimestamp() });
     await logActivity({ uid, role: 'judge', profile: { ...judge, uid } }, {
       type: ACTIVITY.JUDGE_SESSION,
-      description: `Judge "${judge.judgeId}" (${judge.name}) verified their access code and opened the Judge Portal`,
+      description: `Judge "${judge.name}" (${judge.departmentId || judge.judgeId || uid}) verified their access code and opened the Judge Portal`,
       recordId: uid,
     });
   } catch (err) {
     console.warn('Judge session audit write failed:', err && err.message);
   }
 
-  return {
-    token,
-    judge: { uid, judgeId: judge.judgeId || judgeId, name: judge.name || '' },
-  };
+  return { token, judge: judgeProfile(uid, judge) };
 }, { auth: false });
 
 exports.syncPublicMirrors = syncPublicMirrors;

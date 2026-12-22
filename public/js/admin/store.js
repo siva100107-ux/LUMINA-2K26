@@ -168,6 +168,7 @@ export function initStore(session) {
         ...store.settings,
         competitionName: store.settingsDoc.competitionName || 'LUMINA 2K26',
         allowDecimals: store.settingsDoc.allowDecimals === true,
+        judgingOpen: store.settingsDoc.judgingOpen === true,
         leaderboardVisible: store.settingsDoc.leaderboardVisible !== false,
         backupEnabled: store.settingsDoc.backupEnabled !== false,
         timezone: store.settingsDoc.timezone || 'Asia/Kolkata',
@@ -253,7 +254,9 @@ export function getJudge(uid) {
 export function judgeLabel(uid) {
   if (!uid) return '';
   const j = getJudge(uid);
-  return j ? j.name || j.judgeId || '' : '';
+  if (!j) return '';
+  const dept = j.departmentId || j.judgeId || '';
+  return dept ? `${j.name || ''} (${dept})` : (j.name || '');
 }
 
 export function getAdmin(uid) {

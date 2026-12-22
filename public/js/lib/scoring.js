@@ -55,7 +55,9 @@ export function computeRanks(rows) {
  */
 export function buildLiveStandings({ teams = [], events = [], scores = [] }) {
   const sortedTeams = sortTeams(teams);
-  const sortedEvents = [...events].sort(compareTeams);
+  // Inactive events keep their stored scores but are excluded from live
+  // standings (and therefore the public leaderboard) until re-activated.
+  const sortedEvents = [...events].filter((e) => e.active !== false).sort(compareTeams);
   const teamIds = new Set(sortedTeams.map((t) => t.id));
   const eventIds = new Set(sortedEvents.map((e) => e.id));
   const markIndex = new Map();
@@ -208,13 +210,14 @@ export function eventProgress(teams, events, scores) {
   return out;
 }
 
-/** Release readiness: every event has a judge and every team scored in every event. */
+/** Release readiness: every active event has a judge and every team scored in it. */
 export function assessReadiness(teams, events, scores) {
-  const progress = eventProgress(teams, events, scores);
+  const activeEvents = (events || []).filter((e) => e.active !== false);
+  const progress = eventProgress(teams, activeEvents, scores);
   let pendingEvents = 0;
   let unassignedEvents = 0;
   let pendingScores = 0;
-  for (const ev of events) {
+  for (const ev of activeEvents) {
     const p = progress.get(ev.id);
     if (!ev.judgeId) unassignedEvents += 1;
     if (!p.completed) {
@@ -223,7 +226,7 @@ export function assessReadiness(teams, events, scores) {
     }
   }
   const hasTeams = teams.length > 0;
-  const hasEvents = events.length > 0;
+  const hasEvents = activeEvents.length > 0;
   const complete = hasTeams && hasEvents && pendingEvents === 0 && unassignedEvents === 0;
-  return { complete, hasTeams, hasEvents, pendingEvents, unassignedEvents, pendingScores, totalEvents: events.length, totalTeams: teams.length };
+  return { complete, hasTeams, hasEvents, pendingEvents, unassignedEvents, pendingScores, totalEvents: activeEvents.length, totalTeams: teams.length };
 }

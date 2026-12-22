@@ -2,7 +2,7 @@
 
 const { db, FieldValue } = require('./db');
 const { ACTIVITY, MAX_MARKS, MIN_MARKS } = require('./constants');
-const { fail, requireString, clampString } = require('./util');
+const { fail, requireString, clampString, normalizeEventCategory } = require('./util');
 const {
   requireAdmin,
   hasPermission,
@@ -23,10 +23,18 @@ async function nextOrder() {
   return (Number.isFinite(current) ? current : 0) + 1;
 }
 
-async function judgeName(judgeId) {
-  if (!judgeId) return null;
-  const snap = await db.doc(`judges/${judgeId}`).get();
-  return snap.exists ? snap.data().name : null;
+async function judgeInfo(judgeUid) {
+  if (!judgeUid) return null;
+  const snap = await db.doc(`judges/${judgeUid}`).get();
+  if (!snap.exists) return null;
+  const data = snap.data() || {};
+  const departmentId = data.departmentId || '';
+  return {
+    uid: judgeUid,
+    name: data.name || '',
+    departmentId,
+    label: `${data.name || ''}${departmentId ? ` (${departmentId})` : ''}`,
+  };
 }
 
 async function deleteScoreDocs(refs) {
@@ -43,6 +51,12 @@ exports.createEvent = callable(async (request) => {
   const name = requireString(data.name, 'name', { min: 1, max: 80 });
   const nameLower = name.toLowerCase();
   const description = clampString(data.description, 300);
+  const category = normalizeEventCategory(data.category);
+  let active = true;
+  if (data.active !== undefined) {
+    if (typeof data.active !== 'boolean') fail('invalid-argument', 'VALIDATION', 'active must be true or false');
+    active = data.active;
+  }
 
   const results = await getResultsState();
   assertNotLocked(results);
@@ -59,6 +73,8 @@ exports.createEvent = callable(async (request) => {
     name,
     nameLower,
     description,
+    category,
+    active,
     maxMarks: MAX_MARKS,
     minMarks: MIN_MARKS,
     judgeId: null,
@@ -75,11 +91,11 @@ exports.createEvent = callable(async (request) => {
   if (results && results.published) await markResultsDirty();
   await logActivity(actor, {
     type: ACTIVITY.EVENT_CREATE,
-    description: `Created event "${name}" (max ${MAX_MARKS} marks)`,
+    description: `Created event "${name}" (${category}, max ${MAX_MARKS} marks)`,
     recordId: ref.id,
-    meta: { name, maxMarks: MAX_MARKS, minMarks: MIN_MARKS },
+    meta: { name, category, active, maxMarks: MAX_MARKS, minMarks: MIN_MARKS },
   });
-  return { eventId: ref.id, name };
+  return { eventId: ref.id, name, category, active };
 });
 
 exports.updateEvent = callable(async (request) => {
@@ -96,13 +112,16 @@ exports.updateEvent = callable(async (request) => {
 
   const updates = {};
   const parts = [];
+  let activityType = ACTIVITY.EVENT_EDIT;
   if (data.name !== undefined) {
     const name = requireString(data.name, 'name', { min: 1, max: 80 });
     const nameLower = name.toLowerCase();
-    if (nameLower !== current.nameLower) {
-      const duplicate = await db.collection('events').where('nameLower', '==', nameLower).limit(1).get();
-      if (!duplicate.empty && duplicate.docs[0].id !== eventId) {
-        fail('already-exists', 'DUPLICATE_NAME', 'An event with this name already exists');
+    if (name !== current.name) {
+      if (nameLower !== String(current.nameLower || '').toLowerCase()) {
+        const duplicate = await db.collection('events').where('nameLower', '==', nameLower).limit(1).get();
+        if (!duplicate.empty && duplicate.docs[0].id !== eventId) {
+          fail('already-exists', 'DUPLICATE_NAME', 'An event with this name already exists');
+        }
       }
       updates.name = name;
       updates.nameLower = nameLower;
@@ -116,6 +135,22 @@ exports.updateEvent = callable(async (request) => {
       parts.push('description updated');
     }
   }
+  if (data.category !== undefined) {
+    const category = normalizeEventCategory(data.category);
+    if (category !== (current.category || null)) {
+      updates.category = category;
+      parts.push(`category "${current.category || '-'}" -> "${category}"`);
+    }
+  }
+  if (data.active !== undefined) {
+    if (typeof data.active !== 'boolean') fail('invalid-argument', 'VALIDATION', 'active must be true or false');
+    const wasActive = current.active !== false;
+    if (data.active !== wasActive) {
+      updates.active = data.active;
+      activityType = data.active ? ACTIVITY.EVENT_ACTIVATE : ACTIVITY.EVENT_DEACTIVATE;
+      parts.push(data.active ? 'activated' : 'deactivated');
+    }
+  }
   if (!Object.keys(updates).length) return { ok: true, changed: false };
 
   updates.updatedAt = FieldValue.serverTimestamp();
@@ -124,8 +159,8 @@ exports.updateEvent = callable(async (request) => {
   await ref.update(updates);
   if (results && results.published) await markResultsDirty();
   await logActivity(actor, {
-    type: ACTIVITY.EVENT_EDIT,
-    description: `Edited event "${current.name}": ${parts.join('; ')}`,
+    type: activityType,
+    description: `${activityType === ACTIVITY.EVENT_EDIT ? 'Edited' : activityType === ACTIVITY.EVENT_ACTIVATE ? 'Activated' : 'Deactivated'} event "${current.name}": ${parts.join('; ')}`,
     recordId: eventId,
     meta: { changes: parts },
   });
@@ -186,20 +221,32 @@ exports.assignJudge = callable(async (request) => {
   assertNotLocked(results);
 
   let newJudgeName = null;
+  let newJudgeDepartmentId = null;
   if (judgeId) {
     const judgeSnap = await db.doc(`judges/${judgeId}`).get();
     if (!judgeSnap.exists) fail('not-found', 'JUDGE_NOT_FOUND', 'Judge not found');
     if (judgeSnap.data().active === false) {
       fail('failed-precondition', 'JUDGE_INACTIVE', 'This Judge is inactive. Activate the Judge before assigning events.');
     }
-    newJudgeName = judgeSnap.data().name;
+    newJudgeName = judgeSnap.data().name || '';
+    newJudgeDepartmentId = judgeSnap.data().departmentId || '';
   }
   // An event has exactly one Judge. Re-assigning the same Judge is a safe
   // no-op (prevents duplicate assignment records / audit noise).
   if ((event.judgeId || null) === judgeId) {
-    return { ok: true, eventId, judgeId, judgeName: newJudgeName, unchanged: true };
+    return {
+      ok: true,
+      eventId,
+      judgeId,
+      judgeName: newJudgeName,
+      judgeDepartmentId: newJudgeDepartmentId,
+      unchanged: true,
+    };
   }
-  const oldJudgeName = await judgeName(event.judgeId);
+  const oldJudge = await judgeInfo(event.judgeId);
+  const newJudgeLabel = newJudgeName
+    ? `${newJudgeName}${newJudgeDepartmentId ? ` (${newJudgeDepartmentId})` : ''}`
+    : '';
 
   await eventRef.update({
     judgeId,
@@ -210,10 +257,18 @@ exports.assignJudge = callable(async (request) => {
   await logActivity(actor, {
     type: ACTIVITY.JUDGE_ASSIGN,
     description: judgeId
-      ? `Assigned Judge "${newJudgeName}" to event "${event.name}"${oldJudgeName ? ` (previously "${oldJudgeName}")` : ''}`
-      : `Unassigned Judge "${oldJudgeName || '-'}" from event "${event.name}"`,
+      ? `Assigned Judge "${newJudgeLabel}" to event "${event.name}"${oldJudge ? ` (previously "${oldJudge.label}")` : ''}`
+      : `Unassigned Judge "${oldJudge ? oldJudge.label : '-'}" from event "${event.name}"`,
     recordId: eventId,
-    meta: { eventId, eventName: event.name, previousJudgeId: event.judgeId || null, judgeId, previousJudgeName: oldJudgeName, judgeName: newJudgeName },
+    meta: {
+      eventId,
+      eventName: event.name,
+      previousJudgeId: event.judgeId || null,
+      judgeId,
+      previousJudgeName: oldJudge ? oldJudge.name : null,
+      judgeName: newJudgeName,
+      judgeDepartmentId: newJudgeDepartmentId,
+    },
   });
-  return { ok: true, eventId, judgeId, judgeName: newJudgeName };
+  return { ok: true, eventId, judgeId, judgeName: newJudgeName, judgeDepartmentId: newJudgeDepartmentId };
 });
