@@ -1,4 +1,5 @@
 import { store, initStore, destroyStore, onStore, can, isSuper, getScoreById } from './store.js';
+import { firebaseRuntime } from '../firebase.js';
 import { callFunction, errorMessage } from '../api.js';
 import { t } from '../i18n.js';
 import { changeOwnPassword, signOutNow } from '../session.js';
@@ -33,6 +34,36 @@ function shell() {
   document.getElementById('adminScrim').onclick = closeMenu;
 }
 function closeMenu() { document.getElementById('adminSidebar')?.classList.remove('open'); document.getElementById('adminScrim')?.classList.remove('show'); }
+function environmentBanner() {
+  const isEmu = firebaseRuntime.mode === 'emulator';
+  const project = firebaseRuntime.projectId || 'unknown';
+  const note = isEmu
+    ? 'Local Emulator Suite — data is stored in .emulator-data on this computer, not in production Firebase.'
+    : 'Connected to the live Firebase project.';
+  return `<div class="panel ${isEmu ? 'panel-warn' : 'panel-success'}" data-testid="firebase-environment" data-environment="${esc(firebaseRuntime.mode)}" data-project="${esc(project)}" style="padding:10px 14px;margin-bottom:14px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:.78rem">
+    <span><strong>${isEmu ? 'EMULATOR' : 'PRODUCTION'}</strong> · Project <span class="mono-sm">${esc(project)}</span>${isEmu && firebaseRuntime.emulatorHost ? ` · ${esc(firebaseRuntime.emulatorHost)}` : ''}</span>
+    <span class="form-note" style="margin:0">${esc(note)}</span>
+  </div>`;
+}
+function storeErrorText(err) {
+  if (!err) return 'Unknown error';
+  const code = err.code ? String(err.code) : '';
+  const msg = err.message ? String(err.message) : String(err);
+  return code && !msg.includes(code) ? `${code}: ${msg}` : msg;
+}
+function storeStatusBanner() {
+  const errors = Object.entries(store.errors || {});
+  if (errors.length) {
+    return errors
+      .map(([name, err]) => `<div class="form-error" role="alert" data-testid="store-error-${esc(name)}" style="margin-bottom:10px">${icon('alert')}<span>Firestore listener failed for <strong>${esc(name)}</strong>: ${esc(storeErrorText(err))}. This list may be incomplete — it is not an empty database.</span></div>`)
+      .join('');
+  }
+  const pending = ['teams', 'events', 'judges', 'admins', 'scores'].filter((name) => !(store.ready && store.ready[name]));
+  if (pending.length) {
+    return `<p class="form-note" data-testid="store-loading" style="margin-bottom:10px">Loading Firestore data: ${esc(pending.join(', '))}…</p>`;
+  }
+  return '';
+}
 function render() {
   if (!views[current] || !nav.find(n => n[0] === current)?.[3]()) current = 'overview';
   const navEl = document.getElementById('adminNav'); if (!navEl) return;
@@ -47,12 +78,12 @@ function render() {
   if (current === 'leaderboard') arg = can('leaderboard');
   if (current === 'final-results') arg = can('finalResults');
   if (current === 'reports') arg = can('reports');
-  if (current === 'operations') {
-    document.getElementById('adminView').innerHTML = renderer(store, isSuper(), can('backups'));
-  } else {
-    document.getElementById('adminView').innerHTML = renderer(store, arg);
-  }
-  document.getElementById('adminView').focus({ preventScroll: true });
+  const body = current === 'operations'
+    ? renderer(store, isSuper(), can('backups'))
+    : renderer(store, arg);
+  const viewEl = document.getElementById('adminView');
+  viewEl.innerHTML = `${environmentBanner()}${storeStatusBanner()}${body}`;
+  viewEl.focus({ preventScroll: true });
 }
 function formModal(title, html, submit) {
   const m = openModal({ title, size: 'lg', body: `<form id="consoleForm" class="form-grid">${html}<p class="form-error" hidden></p></form>`, footer: '<button class="btn btn-ghost" data-close>Cancel</button><button class="btn btn-primary" data-save>Save</button>' });
@@ -121,18 +152,56 @@ function showJudgeAccessModal({ uid, name, departmentId, judgeId, accessCode }) 
   };
   return m;
 }
+const JUDGE_DEPARTMENT_CODES = ['CS', 'MATHS', 'BCOM', 'TAMIL'];
+function clientCompetitionYearToken(now = new Date()) {
+  let year;
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Kolkata', year: 'numeric' }).formatToParts(now);
+    const yearPart = parts.find((part) => part.type === 'year');
+    year = Number(yearPart && yearPart.value);
+  } catch (_) {
+    year = NaN;
+  }
+  if (!Number.isInteger(year)) {
+    year = new Date(now.getTime() + 330 * 60 * 1000).getUTCFullYear();
+  }
+  return `2K${String((year + 1) % 100).padStart(2, '0')}`;
+}
 function judgeFormModal(judge = {}) {
   const editing = !!judge.uid;
-  const html = `
-    ${input('name', t('judges.name'), judge.name || '', 'text', 'required autocomplete="off"')}
-    ${input('departmentId', t('judges.departmentId'), judge.departmentId || '', 'text', 'required autocomplete="off"')}
-    <p class="form-note span-2">${esc(editing ? t('judges.idEditHint') : t('judges.createAccessNote'))}</p>`;
+  const editDept = judge.departmentId || judge.judgeId || '';
+  const html = editing
+    ? `${input('name', t('judges.name'), judge.name || '', 'text', 'required autocomplete="off"')}
+       <label>${esc(t('judges.departmentId'))}<input class="input mono-sm" value="${esc(editDept)}" readonly></label>
+       <p class="form-note span-2">${esc(t('judges.idEditHint'))}</p>`
+    : `${input('name', t('judges.name'), judge.name || '', 'text', 'required autocomplete="off"')}
+       ${input('departmentCode', t('judges.departmentCode'), '', 'text', `required autocomplete="off" autocapitalize="characters" placeholder="${esc(t('judges.departmentCodePlaceholder'))}"`)}
+       <p class="form-note span-2" data-judge-id-preview hidden></p>
+       <p class="form-note span-2">${esc(t('judges.createAccessNote'))}</p>`;
   const m = openModal({
     title: t(editing ? 'judges.editTitle' : 'judges.addTitle'),
     size: 'lg',
     body: `<form id="consoleForm" class="form-grid">${html}<p class="form-error" hidden></p></form>`,
     footer: `<button class="btn btn-ghost" data-close>${esc(t('common.cancel'))}</button><button class="btn btn-primary" data-save>${esc(t('common.save'))}</button>`,
   });
+  if (!editing) {
+    const codeInput = m.body.querySelector('[name="departmentCode"]');
+    const preview = m.body.querySelector('[data-judge-id-preview]');
+    const updatePreview = () => {
+      const code = String(codeInput.value || '').trim().toUpperCase();
+      if (!code) {
+        preview.hidden = true;
+        preview.textContent = '';
+        return;
+      }
+      preview.textContent = JUDGE_DEPARTMENT_CODES.includes(code)
+        ? t('judges.idPreview', { id: `${code}-${clientCompetitionYearToken()}-XX` })
+        : t('judges.idPreviewInvalid');
+      preview.hidden = false;
+    };
+    codeInput.addEventListener('input', updatePreview);
+    updatePreview();
+  }
   m.foot.querySelector('[data-close]').onclick = () => m.close();
   m.foot.querySelector('[data-save]').onclick = async () => {
     const f = m.body.querySelector('form');
@@ -142,11 +211,11 @@ function judgeFormModal(judge = {}) {
     setBusy(b, true);
     try {
       const data = new FormData(f);
-      const payload = {
-        name: String(data.get('name') || ''),
-        departmentId: String(data.get('departmentId') || ''),
-      };
-      const result = await callFunction(editing ? 'updateJudge' : 'createJudge', editing ? { uid: judge.uid, ...payload } : payload);
+      const name = String(data.get('name') || '');
+      const payload = editing
+        ? { uid: judge.uid, name }
+        : { name, departmentCode: String(data.get('departmentCode') || '') };
+      const result = await callFunction(editing ? 'updateJudge' : 'createJudge', payload);
       m.close();
       if (!editing) {
         toast(t('judges.created'), 'success');

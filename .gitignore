@@ -4,6 +4,9 @@ node_modules/
 # Local Firebase Emulator state (may contain local test credentials; never commit)
 .emulator-data/
 
+# Local LUMINA backups (contain Auth exports and Firestore data; never commit)
+/backups/
+
 # Logs
 *.log
 firebase-debug.log

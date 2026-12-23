@@ -9,6 +9,12 @@
     "seed": "node scripts/seed-emulator.mjs",
     "test:unit": "node --test functions/test/*.test.mjs",
     "test:e2e": "playwright test",
+    "backup:emulator": "node scripts/backup/backup.mjs emulator --mode manual --trigger manual",
+    "backup:emulator:daily": "node scripts/backup/backup.mjs emulator --mode daily --trigger manual",
+    "backup:status": "node scripts/backup/backup.mjs status",
+    "backup:verify": "node scripts/backup/backup.mjs verify",
+    "backup:production": "node scripts/backup/backup.mjs production --mode manual --trigger manual",
+    "backup:test": "node --test scripts/backup/backup.test.mjs",
     "serve": "node scripts/start-emulators.mjs --only hosting,functions,firestore,auth,storage",
     "deploy": "firebase deploy",
     "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes,storage"

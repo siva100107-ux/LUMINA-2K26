@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "projectId": "lumina-2k26",
+  "storageBucket": "",
+  "stagingBucket": "",
+  "gates": {
+    "hostingVerified": false,
+    "iamConfirmed": false,
+    "billingChecked": false
+  },
+  "notes": "Production backup is intentionally disabled. Before enabling: verify the actual production Firebase project ID and hosting deployment, confirm IAM permissions for Firestore export/Auth export/Storage read, confirm billing is enabled for the Firestore export bucket, fill storageBucket/stagingBucket, set all gates true and enabled true, and run with LUMINA_CONFIRM_PRODUCTION_BACKUP=I_HAVE_VERIFIED_PRODUCTION. Project ID above comes from public/js/config.js PROD_FALLBACK and has not been verified as deployed."
+}
